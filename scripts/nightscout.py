@@ -87,6 +87,7 @@ Output is a single JSON object on stdout, always exit 0:
 """
 
 import argparse
+import datetime
 import ipaddress
 import json
 import os
@@ -344,6 +345,57 @@ def human_dur(secs):
 # headroom, and a bound on what a misbehaving server can make us hold.
 MAX_HISTORY_ROWS = 2000
 MAX_HISTORY_HOURS = 24
+MAX_TREATMENT_ROWS = 500
+BASAL_NOTE = re.compile(r"^\s*[A-Za-z][A-Za-z -]{1,30}?\s+(\d{1,3}(?:\.\d)?)\s*$")
+MAX_DOSE = 100  # units; anything above is a typo or junk, not drawn
+
+
+def treatments_in(since, now_ms):
+    """Recorded doses in the window, as [ms, units, grams, basal].
+
+    Display only: these are the numbers the uploader posted, with no
+    insulin-on-board or other modelling applied. A failure here costs the
+    strip, never the glucose graph.
+
+    Bolus insulin and carbs are the treatment's own `insulin` and `carbs`.
+    Long-acting insulin is different: Juggluco posts it with no `insulin`
+    value and the dose in free text, e.g. notes "Tresiba 24". Only a note
+    that is exactly a name and a number, on a treatment with no insulin, is
+    read as a basal dose (basal = 1); anything else is ignored rather than
+    guessed at. The profile's scheduled basal is not used: on a
+    multiple-daily-injection setup it is a placeholder, not a delivery.
+    """
+    iso = datetime.datetime.fromtimestamp(
+        since / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        rows = get_json(
+            f"/api/v1/treatments.json?find[created_at][$gte]={iso}"
+            f"&count={MAX_TREATMENT_ROWS}")
+    except Exception:
+        return []
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        try:
+            if r.get("date") is not None:
+                ms = int(r["date"])
+            else:
+                ms = int(datetime.datetime.fromisoformat(
+                    str(r["created_at"]).replace("Z", "+00:00")).timestamp() * 1000)
+            units = float(r.get("insulin") or 0)
+            grams = float(r.get("carbs") or 0)
+            basal = 0
+            if not units:
+                m = BASAL_NOTE.match(str(r.get("notes") or ""))
+                if m:
+                    units, basal = float(m.group(1)), 1
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (since <= ms <= now_ms + 60000):
+            continue
+        if 0 <= units <= MAX_DOSE and 0 <= grams < 1000 and (units or grams):
+            out.append([ms, units, grams, basal])
+    out.sort()
+    return out
 
 
 def emit_history():
@@ -374,9 +426,11 @@ def emit_history():
     points.sort()
 
     th = thresholds()
+    treatments = treatments_in(since, now_ms) if opts.treatments else []
     emit({"state": "ok",
           "history": {"hours": hours, "fromMs": since, "toMs": now_ms,
                       "points": points,
+                      "treatments": treatments,
                       "thresholds": {k: th[k] for k in FALLBACK}}})
 
 
@@ -403,6 +457,9 @@ def parse_args():
     ap.add_argument("--history-hours", type=float, default=0,
                     help="print only the last N hours of readings for the popup graph "
                          "(0 = normal reading output; default: 0)")
+    ap.add_argument("--treatments", action="store_true",
+                    help="with --history-hours, also include recorded insulin, carbs "
+                         "and the scheduled basal rate")
     args = ap.parse_args()
     args.url = args.url.rstrip("/")
     return args
