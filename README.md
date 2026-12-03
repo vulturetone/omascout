@@ -4,17 +4,10 @@ Current blood glucose in the bar, coloured using your own Nightscout server's
 thresholds, with a popup showing the reading's age and, where it can be
 derived, how much sensor life is left.
 
-## Known issues
-- Colours are fixed and not themed 
-
-
 ## images
 
 ### Top Bar and Panel
 ![preview](preview.png)
-
-### Demo mode
-![demo](demo.png)
 
 
 ## Install
@@ -81,7 +74,7 @@ whatever unit your site displays. If the site has never been reachable,
 Nightscout's own defaults are used. Units come from the server for the same
 reason, so there's no unit setting here.
 
-Colours aren't themed, but you can override them in the  if they clash. I'll look into making it pick up themes from Omarchy in future. 
+Colours follow the current Omarchy theme and update live when the theme changes. In range, low and error come from the theme's `colors.toml` (`green`/`color2`, `orange`/`color9`, `magenta`/`color5`), high from its yellow, urgent from its red, and stale from its accent. A theme's green can be teal or cyan, and the reading follows it. To pin any of them, set `colorInRange`, `colorHigh`, `colorLow`, `colorUrgent`, `colorStale` or `colorError` to a hex value on the widget's `shell.json` entry; empty means the theme.
 
 ## Authentication
 

@@ -196,16 +196,40 @@ Panel {
   // would teach the user to ignore the warning that matters.
   readonly property bool insecureAuth: !!shownPayload && shownPayload.insecureAuth === true
 
-  // ---- Palette. Glucose classification is a traffic light, so these are
-  //      fixed semantic colors rather than theme roles: a reading has to mean
-  //      the same thing under every theme. Each is overridable from
-  //      shell.json for a theme they genuinely clash with.
-  readonly property color colorInRange: setting("colorInRange", '#95d58f')
-  readonly property color colorHigh:    setting("colorHigh",    '#ffba75')
-  readonly property color colorLow:     setting("colorLow",     '#ffba75')
-  readonly property color colorUrgent:  setting("colorUrgent",  "#f38ba8")
-  readonly property color colorStale:   setting("colorStale",   '#6480e6')
-  readonly property color colorError:   setting("colorError",   '#feb6fb')
+  // ---- Palette. Defaults come from the current Omarchy theme, so the pill
+  //      follows theme switches live. Urgent, accent and the foreground are
+  //      the shell's own roles (Color.urgent and friends). Green, orange and
+  //      magenta are not shell roles, so they are read from the theme's
+  //      colors.toml: the named key when the theme has one, else the Base24
+  //      slot. A theme's "green" can be teal or cyan; that is the theme's
+  //      choice and the reading follows it. Each colour is still overridable
+  //      from shell.json; empty or missing means "use the theme".
+  WatchedFile {
+    id: themeColorsFile
+    path: Color.currentThemePath + "/colors.toml"
+  }
+
+  readonly property var themePalette: {
+    var named = {}
+    var lines = themeColorsFile.text.split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var m = lines[i].match(/^\s*([A-Za-z0-9_-]+)\s*=\s*["']?(#[0-9A-Fa-f]{6})["']?\s*(?:#.*)?$/)
+      if (m) named[m[1]] = m[2]
+    }
+    return named
+  }
+
+  function themed(key, themeFallback) {
+    var value = String(setting(key, "")).trim()
+    return value !== "" ? value : themeFallback
+  }
+
+  readonly property color colorInRange: themed("colorInRange", themePalette.green || themePalette.color2 || "#95d58f")
+  readonly property color colorHigh:    themed("colorHigh",    Color.warning)
+  readonly property color colorLow:     themed("colorLow",     themePalette.orange || themePalette.color9 || "#ffba75")
+  readonly property color colorUrgent:  themed("colorUrgent",  Color.urgent)
+  readonly property color colorStale:   themed("colorStale",   Color.accent)
+  readonly property color colorError:   themed("colorError",   themePalette.magenta || themePalette.color5 || "#feb6fb")
 
   readonly property color glucoseColor: {
     switch (glucoseClass) {
