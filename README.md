@@ -46,6 +46,7 @@ second config file.
 | `warnHours` | `24` | Outline the pill once this little wear time remains. |
 | `staleMins` | `5` | Minutes without a reading before the pill greys out. |
 | `graphHours` | `3` | Starting range of the popup's history graph: `1`, `3` or `6`. The popup's buttons change it for the session. |
+| `showTreatments` | `true` | Draw recorded insulin and carbs under the graph. See below. |
 | `timeoutSec` | `4` | HTTP timeout. |
 
 
@@ -63,6 +64,16 @@ The popup's **Demo** button cycles the bar and panel through every state on a lo
 states. Handy for checking a custom palette without waiting for real glucose
 to go there. Polling pauses while it runs, and closing the popup ends it, so
 a fake reading can't be left sitting on the bar.
+
+## Insulin and carbs on the graph
+
+Under the graph, the popup draws the doses recorded in Nightscout's treatments for the same window. It is display only: the numbers are exactly what your uploader posted, and nothing is calculated from them (no insulin on board, no suggestions).
+
+- A solid bar is bolus insulin, its height proportional to the units, with the units written above it.
+- A hollow bar is long-acting (basal) insulin. Some uploaders, Juggluco among them, post these with no insulin value and the dose in a note, such as `Tresiba 24`. A note that is exactly a name and a number, on a treatment with no insulin, is read as a basal dose. Any other note is ignored.
+- A small square beside a bar is carbs.
+
+The profile's scheduled basal rate is deliberately not drawn: on injections it is a placeholder rather than something delivered. Set `showTreatments` to `false` to hide all of it, and the extra requests with it.
 
 ## Thresholds and units
 

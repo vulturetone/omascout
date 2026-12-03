@@ -351,6 +351,18 @@ Panel {
   property var history: null
   readonly property var historyPoints: history && history.points ? history.points : []
   readonly property var historyThresholds: history ? history.thresholds : null
+  readonly property var historyTreatments: history && history.treatments ? history.treatments : []
+
+  // Recorded insulin and carbs under the graph. On by default; off for anyone
+  // who would rather not have doses on screen.
+  readonly property bool showTreatments: {
+    var v = setting("showTreatments", true)
+    return !(v === false || String(v).toLowerCase() === "false")
+  }
+
+  function units(value) {
+    return I18n.formatNumber(value, value % 1 === 0 ? 0 : 1)
+  }
 
   function setHistoryHours(hours) {
     if (hours === historyHours) return
@@ -376,7 +388,8 @@ Panel {
 
   Process {
     id: historyProc
-    command: root.scriptCommand.concat(["--history-hours", String(root.historyHours)])
+    command: root.scriptCommand.concat(["--history-hours", String(root.historyHours)],
+                                       root.showTreatments ? ["--treatments"] : [])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyHistory(text)
@@ -640,7 +653,7 @@ Panel {
 
           Item {
             width: parent.width
-            height: Style.space(120)
+            height: Style.space(120) + (root.showTreatments ? Style.space(28) : 0)
 
             Canvas {
               id: graph
@@ -662,6 +675,7 @@ Panel {
                 function onColorHighChanged() { graph.requestPaint() }
                 function onColorLowChanged() { graph.requestPaint() }
                 function onColorUrgentChanged() { graph.requestPaint() }
+                function onShowTreatmentsChanged() { graph.requestPaint() }
               }
               onWidthChanged: requestPaint()
               onHeightChanged: requestPaint()
@@ -688,7 +702,8 @@ Panel {
                 hi = hi + 10
 
                 var w = width - padLeft - padRight
-                var h = height - padTop - padBottom
+                var stripH = root.showTreatments ? Style.space(28) : 0
+                var h = height - padTop - padBottom - stripH
                 function xOf(ms) { return padLeft + (ms - from) / (to - from) * w }
                 function yOf(v) { return padTop + (1 - (v - lo) / (hi - lo)) * h }
 
@@ -739,6 +754,47 @@ Panel {
                   ctx.beginPath()
                   ctx.arc(xOf(pts[p][0]), yOf(v), r, 0, Math.PI * 2)
                   ctx.fill()
+                }
+
+                // Recorded doses, as the uploader posted them. Bars rise from
+                // the strip floor in proportion to units (solid: bolus,
+                // hollow: long-acting basal); a small square marks carbs.
+                // Nothing here is calculated, so nothing here is advice.
+                if (stripH > 0) {
+                  var doses = root.historyTreatments
+                  var floorY = padTop + h + stripH - Style.space(2)
+                  var maxU = 1
+                  for (var d = 0; d < doses.length; d++) maxU = Math.max(maxU, doses[d][1])
+                  var barMax = stripH - Style.space(12)
+                  var dose = Color.accent
+                  ctx.strokeStyle = rgba(fg, 0.25)
+                  ctx.lineWidth = 1
+                  ctx.beginPath()
+                  ctx.moveTo(padLeft, floorY + 0.5)
+                  ctx.lineTo(padLeft + w, floorY + 0.5)
+                  ctx.stroke()
+                  ctx.textBaseline = "alphabetic"
+                  ctx.textAlign = "center"
+                  ctx.lineWidth = 2
+                  for (var q = 0; q < doses.length; q++) {
+                    var bx = xOf(doses[q][0])
+                    if (doses[q][1] > 0) {
+                      var bh = Math.max(2, doses[q][1] / maxU * barMax)
+                      if (doses[q][3] === 1) {
+                        ctx.strokeStyle = dose
+                        ctx.strokeRect(bx - 2, floorY - bh, 4, bh)
+                      } else {
+                        ctx.fillStyle = dose
+                        ctx.fillRect(bx - 2, floorY - bh, 4, bh)
+                      }
+                      ctx.fillStyle = rgba(fg, 0.85)
+                      ctx.fillText(root.units(doses[q][1]), bx, floorY - bh - Style.space(2))
+                    }
+                    if (doses[q][2] > 0) {
+                      ctx.fillStyle = root.colorHigh
+                      ctx.fillRect(bx + 4, floorY - 5, 5, 5)
+                    }
+                  }
                 }
               }
             }
