@@ -95,6 +95,10 @@ BarWidget {
     }
   }
 
+  function startDemo() {
+    if (panel) panel.startDemo()
+  }
+
   IpcHandler {
     target: "vulturetone.omascout"
 
@@ -104,6 +108,7 @@ BarWidget {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.togglePanel() }
+    function demo(): void { root.startDemo() }
   }
 
   WidgetButton {

@@ -508,7 +508,7 @@ def main():
         emit_history()
 
     try:
-        data = get_json("/api/v2/properties/bgnow,delta,direction")
+        data = get_json("/api/v2/properties/bgnow,delta,direction,iob")
     except Exception as e:
         fail("Nightscout unreachable",
              f"{type(e).__name__}: {e}",
@@ -574,9 +574,21 @@ def main():
             classes.append("sensor-expiring")
             text += f"   {human_dur(left)}"
 
+    # Nightscout's own insulin-on-board figure, shown as the server computed
+    # it (its profile, its insulin curve). Nothing is calculated here, and a
+    # site without the iob plugin simply has none.
+    iob = None
+    try:
+        units = float(data["iob"]["iob"])
+        if 0 <= units < MAX_DOSE:
+            iob = {"units": units, "display": str(data["iob"].get("display") or f"{units:.2f}")[:12]}
+    except (KeyError, TypeError, ValueError):
+        pass
+
     emit({
         "state": "ok",
         "text": text,
+        "iob": iob,
         "classes": classes,
         # Echoed so the widget's "open Nightscout" action lands on the same
         # site this reading came from, without the URL being configured twice.

@@ -59,6 +59,12 @@ Panel {
     if (demoMode) demoTimer.restart()
   }
 
+  // Opens the popup and starts demo mode. Closing the popup ends it.
+  function startDemo() {
+    open()
+    setDemoMode(true)
+  }
+
   function setDemoMode(on) {
     demoIndex = 0
     demoMode = on
@@ -180,6 +186,9 @@ Panel {
   readonly property bool unconfigured: !!shownPayload && shownPayload.state === "unconfigured"
   readonly property var glucose: ok && shownPayload.glucose ? shownPayload.glucose : null
   readonly property var sensor: ok && shownPayload.sensor ? shownPayload.sensor : null
+  // Insulin on board as Nightscout reports it; absent when its iob plugin is
+  // off. Tied to showTreatments, the setting for dose information.
+  readonly property var iob: ok && showTreatments && shownPayload.iob ? shownPayload.iob : null
   readonly property var classes: shownPayload && shownPayload.classes ? shownPayload.classes : []
 
   readonly property string pillText: shownPayload ? String(shownPayload.text || "") : ""
@@ -563,6 +572,16 @@ Panel {
               color: root.contentForeground
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.title
+            }
+
+            // Nightscout's own figure, shown as computed by the server.
+            Text {
+              anchors.right: parent.right
+              visible: root.iob !== null
+              text: root.iob ? "IOB " + root.iob.display + " U" : ""
+              color: Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
             }
 
             Text {
@@ -1032,22 +1051,14 @@ Panel {
           }
         }
 
-        // ---- Demo. Steps through every state on a one-second cycle so the
-        //      whole palette, including any overridden colour, can be checked
-        //      against a live bar without waiting on real glucose to go there.
+        // ---- Demo steppers. Demo mode is started over IPC
+        //      (`omarchy-shell vulturetone.omascout demo`) and ends when the
+        //      popup closes; while it runs these step through every state so
+        //      the whole palette can be checked against a live bar.
         Row {
           width: parent.width
           spacing: Style.spacing.controlGap
-
-          Button {
-            text: root.demoMode ? "Stop demo" : "Demo"
-            bordered: true
-            selected: root.demoMode
-            foreground: root.contentForeground
-            fontFamily: root.contentFontFamily
-            onClicked: root.setDemoMode(!root.demoMode)
-          }
-
+          visible: root.demoMode
           Button {
             visible: root.demoMode
             text: "‹"
