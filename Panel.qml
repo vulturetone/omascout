@@ -313,6 +313,60 @@ Panel {
     if (readingProc.running || demoMode) return
     refreshing = true
     readingProc.running = true
+    if (opened) refreshHistory()
+  }
+
+  // ---- History graph. Fetched by its own process, and only while the popup
+  //      is open, so the bar never pays for it. `history` is the script's last
+  //      good answer; a failed fetch leaves the previous graph on screen.
+  readonly property var graphRanges: [1, 3, 6]
+  property int historyHours: {
+    var wanted = Number(setting("graphHours", 3))
+    return graphRanges.indexOf(wanted) !== -1 ? wanted : 3
+  }
+  property var history: null
+  readonly property var historyPoints: history && history.points ? history.points : []
+  readonly property var historyThresholds: history ? history.thresholds : null
+
+  function setHistoryHours(hours) {
+    if (hours === historyHours) return
+    historyHours = hours
+    history = null
+    refreshHistory()
+  }
+
+  function refreshHistory() {
+    if (historyProc.running || demoMode || !configuredUrl) return
+    historyProc.running = true
+  }
+
+  function applyHistory(raw) {
+    try {
+      var parsed = JSON.parse(String(raw || "").trim())
+      if (parsed.state === "ok" && parsed.history && parsed.history.hours === root.historyHours)
+        root.history = parsed.history
+    } catch (e) {
+      // Keep the last good graph on a garbled or failed fetch.
+    }
+  }
+
+  Process {
+    id: historyProc
+    command: root.scriptCommand.concat(["--history-hours", String(root.historyHours)])
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyHistory(text)
+    }
+    // A range picked while a fetch was in flight leaves the answer for the
+    // old range (dropped by applyHistory); ask again for the new one.
+    onExited: if (root.opened && !root.history) root.refreshHistory()
+  }
+
+  Timer {
+    interval: root.intervalSec * 1000
+    running: root.opened && !root.demoMode
+    repeat: true
+    onTriggered: root.refreshHistory()
   }
 
   function openSite() {
@@ -382,7 +436,10 @@ Panel {
   // Fake glucose must never outlive the panel that explains it. Closing the
   // popup ends the preview, so a demo reading cannot be left sitting on the
   // bar to be mistaken for the real one.
-  onOpenedChanged: if (!opened && demoMode) setDemoMode(false)
+  onOpenedChanged: {
+    if (opened) refreshHistory()
+    else if (demoMode) setDemoMode(false)
+  }
 
   // No IpcHandler here: BarWidget.qml owns the `vulturetone.omascout` target, so
   // that a call reaches every screen's instance through its broadcast rather
@@ -530,6 +587,148 @@ Panel {
           font.family: root.contentFontFamily
           font.pixelSize: Style.font.bodySmall
           font.italic: true
+        }
+
+        // ---- History graph. Real readings only: demo mode hides it, since
+        //      its fake scenarios have no matching history to draw.
+        Column {
+          visible: root.ok && !root.demoMode
+          width: parent.width
+          spacing: Style.space(8)
+
+          Row {
+            spacing: Style.spacing.controlGap
+
+            Repeater {
+              model: root.graphRanges
+
+              Button {
+                required property int modelData
+                text: modelData + "h"
+                bordered: true
+                selected: root.historyHours === modelData
+                foreground: root.contentForeground
+                fontFamily: root.contentFontFamily
+                onClicked: root.setHistoryHours(modelData)
+              }
+            }
+          }
+
+          Item {
+            width: parent.width
+            height: Style.space(120)
+
+            Canvas {
+              id: graph
+              anchors.fill: parent
+              visible: root.historyPoints.length > 1
+
+              readonly property real padLeft: Style.space(34)
+              readonly property real padRight: Style.space(4)
+              readonly property real padTop: Style.space(6)
+              readonly property real padBottom: Style.space(16)
+
+              Connections {
+                target: root
+                function onHistoryChanged() { graph.requestPaint() }
+                function onContentForegroundChanged() { graph.requestPaint() }
+                function onContentFontFamilyChanged() { graph.requestPaint() }
+                function onDemoMmolChanged() { graph.requestPaint() }
+                function onColorInRangeChanged() { graph.requestPaint() }
+                function onColorHighChanged() { graph.requestPaint() }
+                function onColorLowChanged() { graph.requestPaint() }
+                function onColorUrgentChanged() { graph.requestPaint() }
+              }
+              onWidthChanged: requestPaint()
+              onHeightChanged: requestPaint()
+              onVisibleChanged: requestPaint()
+
+              onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                var pts = root.historyPoints
+                var th = root.historyThresholds
+                if (pts.length < 2 || !th) return
+
+                var from = root.history.fromMs
+                var to = root.history.toMs
+                var fg = root.contentForeground
+                function rgba(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+
+                var lo = th.bgTargetBottom, hi = th.bgTargetTop
+                for (var i = 0; i < pts.length; i++) {
+                  lo = Math.min(lo, pts[i][1])
+                  hi = Math.max(hi, pts[i][1])
+                }
+                lo = Math.max(0, lo - 10)
+                hi = hi + 10
+
+                var w = width - padLeft - padRight
+                var h = height - padTop - padBottom
+                function xOf(ms) { return padLeft + (ms - from) / (to - from) * w }
+                function yOf(v) { return padTop + (1 - (v - lo) / (hi - lo)) * h }
+
+                // Target band, the one thing the eye should compare against.
+                var yTop = yOf(th.bgTargetTop), yBot = yOf(th.bgTargetBottom)
+                ctx.fillStyle = rgba(root.colorInRange, 0.10)
+                ctx.fillRect(padLeft, yTop, w, yBot - yTop)
+
+                ctx.font = Style.font.caption + "px " + root.contentFontFamily
+                ctx.textBaseline = "middle"
+                ctx.textAlign = "right"
+                ctx.strokeStyle = rgba(fg, 0.25)
+                ctx.fillStyle = rgba(fg, 0.7)
+                ctx.lineWidth = 1
+                ctx.setLineDash([3, 3])
+                var marks = [th.bgTargetTop, th.bgTargetBottom]
+                for (var m = 0; m < marks.length; m++) {
+                  var y = yOf(marks[m])
+                  ctx.beginPath()
+                  ctx.moveTo(padLeft, y)
+                  ctx.lineTo(padLeft + w, y)
+                  ctx.stroke()
+                  ctx.fillText(root.demoValue(marks[m]), padLeft - Style.space(4), y)
+                }
+                ctx.setLineDash([])
+
+                // Time axis: start, middle, now.
+                ctx.textBaseline = "alphabetic"
+                var baseY = height - Style.space(3)
+                var hrs = root.history.hours
+                ctx.textAlign = "left"
+                ctx.fillText("-" + hrs + "h", padLeft, baseY)
+                ctx.textAlign = "center"
+                ctx.fillText("-" + (hrs / 2) + "h", padLeft + w / 2, baseY)
+                ctx.textAlign = "right"
+                ctx.fillText("now", padLeft + w, baseY)
+
+                // Readings, coloured by the same classes as the pill.
+                var r = pts.length > 200 ? 1.6 : 2.2
+                for (var p = 0; p < pts.length; p++) {
+                  var v = pts[p][1]
+                  var c
+                  if (v < th.bgLow || v >= th.bgHigh) c = root.colorUrgent
+                  else if (v < th.bgTargetBottom) c = root.colorLow
+                  else if (v >= th.bgTargetTop) c = root.colorHigh
+                  else c = root.colorInRange
+                  ctx.fillStyle = c
+                  ctx.beginPath()
+                  ctx.arc(xOf(pts[p][0]), yOf(v), r, 0, Math.PI * 2)
+                  ctx.fill()
+                }
+              }
+            }
+
+            Text {
+              anchors.centerIn: parent
+              visible: root.historyPoints.length <= 1
+              text: root.history ? "No readings in this window" : "Loading history…"
+              color: Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.italic: true
+            }
+          }
         }
 
         PanelSeparator {

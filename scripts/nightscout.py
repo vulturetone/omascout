@@ -340,6 +340,46 @@ def human_dur(secs):
     return f"{m}m"
 
 
+# A reading a minute for the longest window is 360 rows; this is generous
+# headroom, and a bound on what a misbehaving server can make us hold.
+MAX_HISTORY_ROWS = 2000
+MAX_HISTORY_HOURS = 24
+
+
+def emit_history():
+    """Print recent readings and thresholds, oldest first, for the graph.
+
+    Separate from the bar reading so the bar never pays for a history fetch
+    while the popup is closed. Points are [epoch ms, mg/dL]; the widget
+    converts to the site's display unit.
+    """
+    hours = min(max(opts.history_hours, 0), MAX_HISTORY_HOURS)
+    now_ms = int(time.time() * 1000)
+    since = now_ms - int(hours * 3600 * 1000)
+    try:
+        rows = get_json(
+            f"/api/v1/entries/sgv.json?find[date][$gte]={since}"
+            f"&count={MAX_HISTORY_ROWS}")
+    except Exception as e:
+        fail("Nightscout unreachable", f"{type(e).__name__}: {e}")
+
+    points = []
+    for r in rows if isinstance(rows, list) else []:
+        try:
+            date, sgv = int(r["date"]), float(r["sgv"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if since <= date <= now_ms + 60000 and 0 < sgv < 1000:
+            points.append([date, sgv])
+    points.sort()
+
+    th = thresholds()
+    emit({"state": "ok",
+          "history": {"hours": hours, "fromMs": since, "toMs": now_ms,
+                      "points": points,
+                      "thresholds": {k: th[k] for k in FALLBACK}}})
+
+
 def parse_args():
     ap = argparse.ArgumentParser(
         description="Emit a Nightscout glucose reading as JSON for the Omarchy bar.")
@@ -360,6 +400,9 @@ def parse_args():
                     help="minutes of warmup before a sensor's first reading (default: 60)")
     ap.add_argument("--warn-hours", type=float, default=24,
                     help="hours of remaining wear at which to warn (default: 24)")
+    ap.add_argument("--history-hours", type=float, default=0,
+                    help="print only the last N hours of readings for the popup graph "
+                         "(0 = normal reading output; default: 0)")
     args = ap.parse_args()
     args.url = args.url.rstrip("/")
     return args
@@ -403,6 +446,9 @@ def main():
              f"{opts.token_file} polls it anonymously.",
              "⚠️ Insecure",
              "unconfigured")
+
+    if opts.history_hours > 0:
+        emit_history()
 
     try:
         data = get_json("/api/v2/properties/bgnow,delta,direction")

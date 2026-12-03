@@ -52,6 +52,7 @@ second config file.
 | `warmupMins` | `60` | Warmup before a sensor's first reading, backdated to estimate activation. |
 | `warnHours` | `24` | Outline the pill once this little wear time remains. |
 | `staleMins` | `5` | Minutes without a reading before the pill greys out. |
+| `graphHours` | `3` | Starting range of the popup's history graph: `1`, `3` or `6`. The popup's buttons change it for the session. |
 | `timeoutSec` | `4` | HTTP timeout. |
 
 
@@ -59,7 +60,7 @@ second config file.
 
 | | |
 |---|---|
-| left click | popup with delta, reading age, and sensor life |
+| left click | popup with delta, reading age, a 1/3/6 hour history graph, and sensor life |
 | right click | open your Nightscout site |
 | middle click | refresh |
 
