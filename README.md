@@ -58,12 +58,9 @@ second config file.
 | right click | open your Nightscout site |
 | middle click | refresh |
 
-Also on IPC: `omarchy-shell vulturetone.omascout refresh|open|close|show|hide|toggle`.
+Also on IPC: `omarchy-shell vulturetone.omascout refresh|open|close|show|hide|toggle|demo`.
 
-The popup's **Demo** button cycles the bar and panel through every state on a loop: each glucose class, the sensor warnings, and the error
-states. Handy for checking a custom palette without waiting for real glucose
-to go there. Polling pauses while it runs, and closing the popup ends it, so
-a fake reading can't be left sitting on the bar.
+`omarchy-shell vulturetone.omascout demo` opens the popup and cycles the bar and panel through every state on a loop: each glucose class, the sensor warnings, and the error states, with ‹ › buttons to step by hand. Handy for checking a custom palette without waiting for real glucose to go there. Polling pauses while it runs, and closing the popup ends it, so a fake reading can't be left sitting on the bar.
 
 ## Insulin and carbs on the graph
 
@@ -74,6 +71,8 @@ The popup also draws the doses recorded in Nightscout's treatments for the same 
 - A short-dotted line in the theme's accent colour is bolus insulin, labelled with the units.
 - A long-dashed line is long-acting (basal) insulin. Some uploaders, Juggluco among them, post these with no insulin value and the dose in a note, such as `Tresiba 24`. A note that is exactly a name and a number, on a treatment with no insulin, is read as a basal dose. Any other note is ignored.
 - A dotted line in the high colour, labelled with grams, is carbs.
+
+The hero also shows insulin on board (`IOB 1.07 U`) when your site's `iob` plugin is enabled. That is Nightscout's own figure, computed by the server from your profile and insulin settings; this widget calculates nothing and shows nothing if the server reports none. It is hidden along with the dose lines when `showTreatments` is `false`.
 
 The profile's scheduled basal rate is deliberately not drawn: on injections it is a placeholder rather than something delivered. Set `showTreatments` to `false` to hide all of it, and the extra requests with it.
 
