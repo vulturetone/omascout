@@ -54,7 +54,7 @@ second config file.
 
 | | |
 |---|---|
-| left click | popup with delta, reading age, a 1/3/6 hour history graph, and sensor life |
+| left click | popup with delta, reading age, a 1/3/6 hour history graph (click it to enlarge), and sensor life |
 | right click | open your Nightscout site |
 | middle click | refresh |
 
@@ -67,11 +67,13 @@ a fake reading can't be left sitting on the bar.
 
 ## Insulin and carbs on the graph
 
-Under the graph, the popup draws the doses recorded in Nightscout's treatments for the same window. It is display only: the numbers are exactly what your uploader posted, and nothing is calculated from them (no insulin on board, no suggestions).
+The graph's time axis is in clock times, with a faint line at each label. Click the graph (or the **Larger** button) for a bigger chart with more value lines, and hover it to read off the value and time of the nearest reading.
 
-- A solid bar is bolus insulin, its height proportional to the units, with the units written above it.
-- A hollow bar is long-acting (basal) insulin. Some uploaders, Juggluco among them, post these with no insulin value and the dose in a note, such as `Tresiba 24`. A note that is exactly a name and a number, on a treatment with no insulin, is read as a basal dose. Any other note is ignored.
-- A small square beside a bar is carbs.
+The popup also draws the doses recorded in Nightscout's treatments for the same window, as dotted vertical lines with the number at the top. It is display only: the numbers are exactly what your uploader posted, and nothing is calculated from them (no insulin on board, no suggestions).
+
+- A short-dotted line in the theme's accent colour is bolus insulin, labelled with the units.
+- A long-dashed line is long-acting (basal) insulin. Some uploaders, Juggluco among them, post these with no insulin value and the dose in a note, such as `Tresiba 24`. A note that is exactly a name and a number, on a treatment with no insulin, is read as a basal dose. Any other note is ignored.
+- A dotted line in the high colour, labelled with grams, is carbs.
 
 The profile's scheduled basal rate is deliberately not drawn: on injections it is a placeholder rather than something delivered. Set `showTreatments` to `false` to hide all of it, and the extra requests with it.
 

@@ -344,6 +344,11 @@ Panel {
   //      is open, so the bar never pays for it. `history` is the script's last
   //      good answer; a failed fetch leaves the previous graph on screen.
   readonly property var graphRanges: [1, 3, 6]
+  // The graph grows from the popup's width to a larger chart on click.
+  property bool graphExpanded: false
+  readonly property bool hasBolus: historyTreatments.some(function(d) { return d[1] > 0 && d[3] !== 1 })
+  readonly property bool hasBasal: historyTreatments.some(function(d) { return d[1] > 0 && d[3] === 1 })
+  readonly property bool hasCarbs: historyTreatments.some(function(d) { return d[2] > 0 })
   property int historyHours: {
     var wanted = Number(setting("graphHours", 3))
     return graphRanges.indexOf(wanted) !== -1 ? wanted : 3
@@ -475,7 +480,10 @@ Panel {
   // bar to be mistaken for the real one.
   onOpenedChanged: {
     if (opened) refreshHistory()
-    else if (demoMode) setDemoMode(false)
+    else {
+      graphExpanded = false
+      if (demoMode) setDemoMode(false)
+    }
   }
 
   // No IpcHandler here: BarWidget.qml owns the `vulturetone.omascout` target, so
@@ -493,7 +501,7 @@ Panel {
     // for center-section widgets (the clock, the weather), and this one lives
     // among the status widgets on the right.
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(340))
+    contentWidth: panel.fittedContentWidth(Style.space(root.graphExpanded ? 560 : 340))
     contentHeight: panel.fittedContentHeight(column.implicitHeight)
 
     PanelKeyCatcher {
@@ -649,21 +657,30 @@ Panel {
                 onClicked: root.setHistoryHours(modelData)
               }
             }
+
+              Button {
+                text: root.graphExpanded ? "Smaller" : "Larger"
+                bordered: true
+                foreground: root.contentForeground
+                fontFamily: root.contentFontFamily
+                onClicked: root.graphExpanded = !root.graphExpanded
+              }
           }
 
           Item {
             width: parent.width
-            height: Style.space(120) + (root.showTreatments ? Style.space(28) : 0)
+            height: Style.space(root.graphExpanded ? 300 : 150)
 
             Canvas {
               id: graph
               anchors.fill: parent
               visible: root.historyPoints.length > 1
 
-              readonly property real padLeft: Style.space(34)
-              readonly property real padRight: Style.space(4)
+              property real hoverX: -1
+              readonly property real padLeft: Style.space(36)
+              readonly property real padRight: Style.space(6)
               readonly property real padTop: Style.space(6)
-              readonly property real padBottom: Style.space(16)
+              readonly property real padBottom: Style.space(20)
 
               Connections {
                 target: root
@@ -676,10 +693,12 @@ Panel {
                 function onColorLowChanged() { graph.requestPaint() }
                 function onColorUrgentChanged() { graph.requestPaint() }
                 function onShowTreatmentsChanged() { graph.requestPaint() }
+                function onGraphExpandedChanged() { graph.requestPaint() }
               }
               onWidthChanged: requestPaint()
               onHeightChanged: requestPaint()
               onVisibleChanged: requestPaint()
+              onHoverXChanged: requestPaint()
 
               onPaint: {
                 var ctx = getContext("2d")
@@ -688,9 +707,12 @@ Panel {
                 var th = root.historyThresholds
                 if (pts.length < 2 || !th) return
 
+                var big = root.graphExpanded
                 var from = root.history.fromMs
                 var to = root.history.toMs
                 var fg = root.contentForeground
+                var loc = Qt.locale(I18n.formatLocale)
+                var timeFmt = loc.timeFormat(Locale.ShortFormat)
                 function rgba(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
                 var lo = th.bgTargetBottom, hi = th.bgTargetTop
@@ -702,8 +724,7 @@ Panel {
                 hi = hi + 10
 
                 var w = width - padLeft - padRight
-                var stripH = root.showTreatments ? Style.space(28) : 0
-                var h = height - padTop - padBottom - stripH
+                var h = height - padTop - padBottom
                 function xOf(ms) { return padLeft + (ms - from) / (to - from) * w }
                 function yOf(v) { return padTop + (1 - (v - lo) / (hi - lo)) * h }
 
@@ -713,11 +734,58 @@ Panel {
                 ctx.fillRect(padLeft, yTop, w, yBot - yTop)
 
                 ctx.font = Style.font.caption + "px " + root.contentFontFamily
+                ctx.lineWidth = 1
+
+                // Time axis on clock times, with a faint line at each label.
+                // The step is the smallest that keeps the labels from touching.
+                var spanMin = (to - from) / 60000
+                var maxLabels = Math.max(2, Math.floor(w / Style.space(big ? 56 : 62)))
+                var steps = [5, 10, 15, 30, 60, 120]
+                var stepMin = 120
+                for (var s = 0; s < steps.length; s++) {
+                  if (spanMin / steps[s] <= maxLabels) { stepMin = steps[s]; break }
+                }
+                var stepMs = stepMin * 60000
+                var tzMs = -new Date(from).getTimezoneOffset() * 60000
+                var baseY = height - Style.space(4)
+                ctx.textBaseline = "alphabetic"
+                ctx.textAlign = "center"
+                for (var t = Math.ceil((from + tzMs) / stepMs) * stepMs - tzMs; t <= to; t += stepMs) {
+                  var tx = xOf(t)
+                  ctx.strokeStyle = rgba(fg, big ? 0.12 : 0.08)
+                  ctx.beginPath()
+                  ctx.moveTo(tx, padTop)
+                  ctx.lineTo(tx, padTop + h)
+                  ctx.stroke()
+                  if (tx - padLeft > Style.space(16) && padLeft + w - tx > Style.space(26)) {
+                    ctx.fillStyle = rgba(fg, 0.7)
+                    ctx.fillText(loc.toString(new Date(t), timeFmt), tx, baseY)
+                  }
+                }
+                ctx.textAlign = "right"
+                ctx.fillStyle = rgba(fg, 0.85)
+                ctx.fillText("now", padLeft + w, baseY)
+
+                // Value axis: the target bounds always; the big chart adds
+                // round-number lines between them.
                 ctx.textBaseline = "middle"
                 ctx.textAlign = "right"
+                if (big) {
+                  var vstep = root.demoMmol ? 36 : 50
+                  for (var gv = Math.ceil(lo / vstep) * vstep; gv < hi; gv += vstep) {
+                    var gy = yOf(gv)
+                    if (Math.abs(gy - yTop) < 9 || Math.abs(gy - yBot) < 9) continue
+                    ctx.strokeStyle = rgba(fg, 0.08)
+                    ctx.beginPath()
+                    ctx.moveTo(padLeft, gy)
+                    ctx.lineTo(padLeft + w, gy)
+                    ctx.stroke()
+                    ctx.fillStyle = rgba(fg, 0.5)
+                    ctx.fillText(root.demoValue(gv), padLeft - Style.space(4), gy)
+                  }
+                }
                 ctx.strokeStyle = rgba(fg, 0.25)
                 ctx.fillStyle = rgba(fg, 0.7)
-                ctx.lineWidth = 1
                 ctx.setLineDash([3, 3])
                 var marks = [th.bgTargetTop, th.bgTargetBottom]
                 for (var m = 0; m < marks.length; m++) {
@@ -730,19 +798,42 @@ Panel {
                 }
                 ctx.setLineDash([])
 
-                // Time axis: start, middle, now.
-                ctx.textBaseline = "alphabetic"
-                var baseY = height - Style.space(3)
-                var hrs = root.history.hours
-                ctx.textAlign = "left"
-                ctx.fillText("-" + hrs + "h", padLeft, baseY)
-                ctx.textAlign = "center"
-                ctx.fillText("-" + (hrs / 2) + "h", padLeft + w / 2, baseY)
-                ctx.textAlign = "right"
-                ctx.fillText("now", padLeft + w, baseY)
+                // Recorded doses, as the uploader posted them: a dotted line at
+                // the moment, the number at the top. Bolus, basal and carbs
+                // differ by colour and dash. Nothing here is calculated.
+                if (root.showTreatments) {
+                  var doses = root.historyTreatments
+                  ctx.lineWidth = 1.5
+                  ctx.textBaseline = "alphabetic"
+                  for (var q = 0; q < doses.length; q++) {
+                    var dx = xOf(doses[q][0])
+                    if (dx < padLeft || dx > padLeft + w) continue
+                    var isBasal = doses[q][3] === 1
+                    var lineColor = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Color.accent) : root.colorHigh
+                    ctx.strokeStyle = lineColor
+                    ctx.setLineDash(isBasal ? [7, 3] : [2, 3])
+                    ctx.beginPath()
+                    ctx.moveTo(dx, padTop)
+                    ctx.lineTo(dx, padTop + h)
+                    ctx.stroke()
+                    ctx.setLineDash([])
+                    ctx.textAlign = dx > padLeft + w - Style.space(16) ? "right" : "center"
+                    var ly = padTop + Style.space(9)
+                    if (doses[q][1] > 0) {
+                      ctx.fillStyle = lineColor
+                      ctx.fillText(root.units(doses[q][1]), dx, ly)
+                      ly += Style.space(10)
+                    }
+                    if (doses[q][2] > 0) {
+                      ctx.fillStyle = root.colorHigh
+                      ctx.fillText(root.units(doses[q][2]) + "g", dx, ly)
+                    }
+                  }
+                  ctx.lineWidth = 1
+                }
 
                 // Readings, coloured by the same classes as the pill.
-                var r = pts.length > 200 ? 1.6 : 2.2
+                var r = big ? 2.4 : (pts.length > 200 ? 1.6 : 2.2)
                 for (var p = 0; p < pts.length; p++) {
                   var v = pts[p][1]
                   var c
@@ -756,47 +847,48 @@ Panel {
                   ctx.fill()
                 }
 
-                // Recorded doses, as the uploader posted them. Bars rise from
-                // the strip floor in proportion to units (solid: bolus,
-                // hollow: long-acting basal); a small square marks carbs.
-                // Nothing here is calculated, so nothing here is advice.
-                if (stripH > 0) {
-                  var doses = root.historyTreatments
-                  var floorY = padTop + h + stripH - Style.space(2)
-                  var maxU = 1
-                  for (var d = 0; d < doses.length; d++) maxU = Math.max(maxU, doses[d][1])
-                  var barMax = stripH - Style.space(12)
-                  var dose = Color.accent
-                  ctx.strokeStyle = rgba(fg, 0.25)
-                  ctx.lineWidth = 1
-                  ctx.beginPath()
-                  ctx.moveTo(padLeft, floorY + 0.5)
-                  ctx.lineTo(padLeft + w, floorY + 0.5)
-                  ctx.stroke()
-                  ctx.textBaseline = "alphabetic"
-                  ctx.textAlign = "center"
-                  ctx.lineWidth = 2
-                  for (var q = 0; q < doses.length; q++) {
-                    var bx = xOf(doses[q][0])
-                    if (doses[q][1] > 0) {
-                      var bh = Math.max(2, doses[q][1] / maxU * barMax)
-                      if (doses[q][3] === 1) {
-                        ctx.strokeStyle = dose
-                        ctx.strokeRect(bx - 2, floorY - bh, 4, bh)
-                      } else {
-                        ctx.fillStyle = dose
-                        ctx.fillRect(bx - 2, floorY - bh, 4, bh)
-                      }
-                      ctx.fillStyle = rgba(fg, 0.85)
-                      ctx.fillText(root.units(doses[q][1]), bx, floorY - bh - Style.space(2))
-                    }
-                    if (doses[q][2] > 0) {
-                      ctx.fillStyle = root.colorHigh
-                      ctx.fillRect(bx + 4, floorY - 5, 5, 5)
-                    }
+                // Hover readout: the reading nearest the pointer, with its time.
+                if (hoverX >= padLeft && hoverX <= padLeft + w) {
+                  var best = 0
+                  for (var n = 1; n < pts.length; n++) {
+                    if (Math.abs(xOf(pts[n][0]) - hoverX) < Math.abs(xOf(pts[best][0]) - hoverX)) best = n
                   }
+                  var hx = xOf(pts[best][0]), hy = yOf(pts[best][1])
+                  ctx.strokeStyle = rgba(fg, 0.45)
+                  ctx.beginPath()
+                  ctx.moveTo(hx, padTop)
+                  ctx.lineTo(hx, padTop + h)
+                  ctx.stroke()
+                  ctx.strokeStyle = fg
+                  ctx.beginPath()
+                  ctx.arc(hx, hy, r + 2, 0, Math.PI * 2)
+                  ctx.stroke()
+
+                  var label = root.demoValue(pts[best][1]) + "  " + loc.toString(new Date(pts[best][0]), timeFmt)
+                  var bw = ctx.measureText(label).width + Style.space(10)
+                  var bx = Math.min(Math.max(hx - bw / 2, padLeft), padLeft + w - bw)
+                  var by = hy < padTop + h / 2 ? padTop + h - Style.space(20) : padTop + Style.space(2)
+                  ctx.fillStyle = rgba(Color.background, 0.92)
+                  ctx.fillRect(bx, by, bw, Style.space(18))
+                  ctx.strokeStyle = rgba(fg, 0.3)
+                  ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, Style.space(18) - 1)
+                  ctx.fillStyle = fg
+                  ctx.textAlign = "center"
+                  ctx.textBaseline = "middle"
+                  ctx.fillText(label, bx + bw / 2, by + Style.space(9))
                 }
               }
+            }
+
+            // Click toggles the larger chart; hovering reads off a value.
+            MouseArea {
+              anchors.fill: parent
+              enabled: root.historyPoints.length > 1
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.graphExpanded = !root.graphExpanded
+              onPositionChanged: function(mouse) { graph.hoverX = mouse.x }
+              onExited: graph.hoverX = -1
             }
 
             Text {
@@ -807,6 +899,34 @@ Panel {
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.bodySmall
               font.italic: true
+            }
+          }
+
+          // Legend for the dose lines, only for the kinds actually drawn.
+          Row {
+            visible: root.showTreatments && root.historyTreatments.length > 0
+            spacing: Style.space(12)
+
+            Text {
+              visible: root.hasBolus
+              text: "┊ bolus"
+              color: Color.accent
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+            Text {
+              visible: root.hasBasal
+              text: "┊ basal"
+              color: root.contentForeground
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+            Text {
+              visible: root.hasCarbs
+              text: "┊ carbs"
+              color: root.colorHigh
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
             }
           }
         }
