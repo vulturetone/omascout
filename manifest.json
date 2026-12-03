@@ -94,6 +94,16 @@
         "description": "Minutes without a new reading before the pill greys out."
       },
       {
+        "key": "graphHours",
+        "type": "integer",
+        "label": "Graph range (hours)",
+        "min": 1,
+        "max": 6,
+        "step": 1,
+        "defaultValue": 3,
+        "description": "Initial range of the history graph in the popup: 1, 3 or 6. Anything else falls back to 3. The popup's buttons switch range for the session."
+      },
+      {
         "key": "timeoutSec",
         "type": "integer",
         "label": "HTTP timeout (seconds)",
@@ -106,37 +116,43 @@
         "key": "colorInRange",
         "type": "string",
         "label": "Colour: in range",
-        "defaultValue": "#95d58f"
+        "defaultValue": "",
+        "description": "Hex colour such as #95d58f. Empty follows the current Omarchy theme."
       },
       {
         "key": "colorHigh",
         "type": "string",
         "label": "Colour: high",
-        "defaultValue": "#f9e2af"
+        "defaultValue": "",
+        "description": "Hex colour such as #95d58f. Empty follows the current Omarchy theme."
       },
       {
         "key": "colorLow",
         "type": "string",
         "label": "Colour: low",
-        "defaultValue": "#fab387"
+        "defaultValue": "",
+        "description": "Hex colour such as #95d58f. Empty follows the current Omarchy theme."
       },
       {
         "key": "colorUrgent",
         "type": "string",
         "label": "Colour: urgent high/low",
-        "defaultValue": "#f38ba8"
+        "defaultValue": "",
+        "description": "Hex colour such as #95d58f. Empty follows the current Omarchy theme."
       },
       {
         "key": "colorStale",
         "type": "string",
         "label": "Colour: stale feed",
-        "defaultValue": "#6480e6"
+        "defaultValue": "",
+        "description": "Hex colour such as #95d58f. Empty follows the current Omarchy theme."
       },
       {
         "key": "colorError",
         "type": "string",
         "label": "Colour: error",
-        "defaultValue": "#db93d8"
+        "defaultValue": "",
+        "description": "Hex colour such as #95d58f. Empty follows the current Omarchy theme."
       }
     ]
   }
