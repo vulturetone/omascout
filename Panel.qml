@@ -828,11 +828,15 @@ Panel {
                     var dx = xOf(doses[q][0])
                     if (dx < padLeft || dx > padLeft + w) continue
                     var isBasal = doses[q][3] === 1
+                    // The line starts below its label(s) so it never strikes
+                    // through the number: one row per label, plus a gap.
+                    var labelRows = (doses[q][1] > 0 ? 1 : 0) + (doses[q][2] > 0 ? 1 : 0)
+                    var lineTop = padTop + Style.space(10) * labelRows + Style.space(2)
                     var lineColor = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Color.accent) : root.colorHigh
                     ctx.strokeStyle = lineColor
                     ctx.setLineDash(isBasal ? [7, 3] : [2, 3])
                     ctx.beginPath()
-                    ctx.moveTo(dx, padTop)
+                    ctx.moveTo(dx, lineTop)
                     ctx.lineTo(dx, padTop + h)
                     ctx.stroke()
                     ctx.setLineDash([])
