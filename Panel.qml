@@ -392,10 +392,11 @@ Panel {
     return !(v === false || String(v).toLowerCase() === "false")
   }
 
-  // Typeface for the graph's own labels (axes, doses, hover). Empty follows
-  // the system font, like the rest of the popup; set graphFont to pin one.
+  // Typeface for the graph's own labels (axes, doses, hover): JetBrainsMono,
+  // whose plain digits stay legible at small sizes. graphFont overrides it,
+  // and an empty value follows the system font like the rest of the popup.
   readonly property string graphFontFamily: {
-    var f = String(setting("graphFont", "")).trim()
+    var f = String(setting("graphFont", "JetBrainsMono Nerd Font")).trim()
     return f !== "" ? f : contentFontFamily
   }
 
