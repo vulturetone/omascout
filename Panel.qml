@@ -392,6 +392,13 @@ Panel {
     return !(v === false || String(v).toLowerCase() === "false")
   }
 
+  // Typeface for the graph's own labels (axes, doses, hover). Empty follows
+  // the system font, like the rest of the popup; set graphFont to pin one.
+  readonly property string graphFontFamily: {
+    var f = String(setting("graphFont", "")).trim()
+    return f !== "" ? f : contentFontFamily
+  }
+
   function units(value) {
     return I18n.formatNumber(value, value % 1 === 0 ? 0 : 1)
   }
@@ -829,7 +836,7 @@ Panel {
                 // where the plot starts. Lane 0 is bolus, 1 basal, 2 carbs; a
                 // label that would touch the previous one in its lane drops to
                 // a second row (at most three) instead of drawing over it.
-                ctx.font = Style.font.caption + "px " + root.contentFontFamily
+                ctx.font = Style.font.caption + "px " + root.graphFontFamily
                 var labelRowH = Style.font.caption + Style.space(2)
                 var doseLabels = []
                 var laneRight = [[], [], []]
@@ -873,7 +880,7 @@ Panel {
                 ctx.fillStyle = rgba(root.colorInRange, 0.10)
                 ctx.fillRect(padLeft, yTop, w, yBot - yTop)
 
-                ctx.font = Style.font.caption + "px " + root.contentFontFamily
+                ctx.font = Style.font.caption + "px " + root.graphFontFamily
                 ctx.lineWidth = 1
 
                 // Time axis on clock times, with a faint line at each label.
@@ -897,14 +904,15 @@ Panel {
                   ctx.moveTo(tx, padTop)
                   ctx.lineTo(tx, padTop + h)
                   ctx.stroke()
-                  if (tx - padLeft > Style.space(16) && padLeft + w - tx > Style.space(26)) {
+                  var tlabel = loc.toString(new Date(t), timeFmt)
+                  var thalf = ctx.measureText(tlabel).width / 2
+                  // Only a label that fits wholly inside the plot is drawn, so
+                  // the last one can never run past the edge or into the next.
+                  if (tx - thalf >= padLeft && tx + thalf <= padLeft + w) {
                     ctx.fillStyle = rgba(fg, 0.7)
-                    ctx.fillText(loc.toString(new Date(t), timeFmt), tx, baseY)
+                    ctx.fillText(tlabel, tx, baseY)
                   }
                 }
-                ctx.textAlign = "right"
-                ctx.fillStyle = root.historyStale ? root.colorStale : rgba(fg, 0.85)
-                ctx.fillText(root.historyStale ? loc.toString(new Date(to), timeFmt) : "now", padLeft + w, baseY)
 
                 // Value axis: the target bounds always; the big chart adds
                 // round-number lines between them.

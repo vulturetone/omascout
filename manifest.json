@@ -111,6 +111,13 @@
         "description": "Draws recorded bolus insulin, long-acting insulin and carbs under the graph, as posted to Nightscout. Long-acting doses are read from a note that is just a name and a number, such as \"Tresiba 24\". Display only, nothing is calculated."
       },
       {
+        "key": "graphFont",
+        "type": "string",
+        "label": "Graph font",
+        "defaultValue": "",
+        "description": "Font family for the graph's labels, such as JetBrainsMono Nerd Font. Empty follows the system font."
+      },
+      {
         "key": "timeoutSec",
         "type": "integer",
         "label": "HTTP timeout (seconds)",
