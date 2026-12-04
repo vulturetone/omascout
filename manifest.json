@@ -114,7 +114,7 @@
         "key": "graphFont",
         "type": "string",
         "label": "Graph font",
-        "defaultValue": "JetBrainsMono Nerd Font",
+        "defaultValue": "Liberation Sans",
         "description": "Font family for the graph's labels. Empty follows the system font."
       },
       {

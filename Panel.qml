@@ -396,11 +396,12 @@ Panel {
   // axes stay quiet next to the readings; scales with the display text size.
   readonly property int graphFontSize: Math.max(7, Math.round(Style.font.caption * 0.8))
 
-  // Typeface for the graph's own labels (axes, doses, hover): JetBrainsMono,
-  // whose plain digits stay legible at small sizes. graphFont overrides it,
-  // and an empty value follows the system font like the rest of the popup.
+  // Typeface for the graph's own labels (axes, doses, hover): Liberation Sans,
+  // a proportional face whose plain digits stay legible at small sizes and
+  // which ships with Omarchy. graphFont overrides it, and an empty value
+  // follows the system font like the rest of the popup.
   readonly property string graphFontFamily: {
-    var f = String(setting("graphFont", "JetBrainsMono Nerd Font")).trim()
+    var f = String(setting("graphFont", "Liberation Sans")).trim()
     return f !== "" ? f : contentFontFamily
   }
 

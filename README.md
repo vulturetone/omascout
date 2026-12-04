@@ -47,7 +47,7 @@ second config file.
 | `staleMins` | `5` | Minutes without a reading before the pill greys out. |
 | `graphHours` | `3` | Starting range of the popup's history graph: `1`, `3` or `6`. The popup's buttons change it for the session. |
 | `showTreatments` | `true` | Draw recorded insulin and carbs under the graph. See below. |
-| `graphFont` | `JetBrainsMono Nerd Font` | Font family for the graph's labels. Set it to an empty string to follow the system font. |
+| `graphFont` | `Liberation Sans` | Font family for the graph's labels. Set it to an empty string to follow the system font. |
 | `timeoutSec` | `4` | HTTP timeout. |
 
 
