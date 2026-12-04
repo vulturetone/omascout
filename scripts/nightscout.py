@@ -87,6 +87,7 @@ Output is a single JSON object on stdout, always exit 0:
 """
 
 import argparse
+import datetime
 import ipaddress
 import json
 import os
@@ -111,7 +112,13 @@ CACHE_TTL = 1800
 
 CACHE_DIR = os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
 
+# Every response is read through get_json(), which refuses a body larger than
+# this. Sized for the biggest honest answer (a few thousand readings, ~100 B
+# each) with room to spare.
+MAX_RESPONSE_BYTES = 1 << 20
+
 opts = None
+deadline_at = 0.0
 
 
 def emit(payload):
@@ -260,13 +267,19 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SafeRedirectHandler)
 
 
-def get_json(path):
+def get_json(path, max_bytes=MAX_RESPONSE_BYTES):
     """Fetch `path`, carrying the token if the transport is allowed to.
 
     The token goes in the query string because that is the only thing the
     endpoints this widget needs will accept -- see the module docstring. The
     protection against exposing it is transport_protects_token(), not the
     placement.
+
+    Two limits hold for every call, because a count in the query is only a
+    request and the server decides what it sends: the body may not exceed
+    `max_bytes`, and the run as a whole may not outlast --deadline. A read
+    that would cross either raises, and the caller treats it as a failed
+    fetch.
     """
     url = f"{opts.url}{path}"
     tok = token() if transport_protects_token() else None
@@ -274,8 +287,23 @@ def get_json(path):
         # Some paths already carry a query string, so the separator depends.
         url += ("&" if "?" in path else "?") + \
             f"token={urllib.parse.quote(tok, safe='')}"
-    with OPENER.open(urllib.request.Request(url), timeout=opts.timeout) as r:
-        return json.load(r)
+    remaining = deadline_at - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("request deadline exceeded")
+    with OPENER.open(urllib.request.Request(url),
+                     timeout=min(opts.timeout, remaining)) as r:
+        chunks, size = [], 0
+        while True:
+            if time.monotonic() > deadline_at:
+                raise TimeoutError("request deadline exceeded")
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > max_bytes:
+                raise ValueError(f"response larger than {max_bytes} bytes")
+            chunks.append(chunk)
+    return json.loads(b"".join(chunks))
 
 
 def thresholds():
@@ -305,7 +333,7 @@ def thresholds():
 def sensor_start(serial):
     """Activation time (epoch secs) of `serial`, or None if it can't be found.
 
-    Cached by serial: a hit costs nothing, a miss costs one full-history scan.
+    Cached by serial: a hit costs nothing, a miss costs one small query for the oldest reading.
     """
     path = cache_path("sensor")
     try:
@@ -316,11 +344,20 @@ def sensor_start(serial):
         pass
 
     try:
-        rows = get_json(
-            f"/api/v1/entries.json?find[device]={urllib.parse.quote(serial)}"
-            f"&find[date][$gte]=0&count=50000"
-        )
-        first = min(r["date"] for r in rows if r.get("date"))
+        # The oldest reading for this serial, not the whole history: sorted
+        # ascending and limited to one. Nightscout picks the rows by that sort
+        # but returns them newest first, so the order of a reply proves
+        # nothing. Instead the same query is asked for two rows, and the
+        # oldest of those must be the one row asked for first. A server that
+        # ignores the sort returns the newest rows, the two answers disagree,
+        # and the sensor is left undated rather than dated from the wrong end.
+        base = (f"/api/v1/entries.json?find[device]={urllib.parse.quote(serial)}"
+                f"&find[date][$gte]=0&sort[date]=1")
+        one = [int(r["date"]) for r in get_json(base + "&count=1") if r.get("date")]
+        two = [int(r["date"]) for r in get_json(base + "&count=2") if r.get("date")]
+        if not one or not two or min(two) != one[0]:
+            return None
+        first = one[0]
     except (Exception, ValueError):  # network, empty result, malformed rows
         return None
 
@@ -344,6 +381,57 @@ def human_dur(secs):
 # headroom, and a bound on what a misbehaving server can make us hold.
 MAX_HISTORY_ROWS = 2000
 MAX_HISTORY_HOURS = 24
+MAX_TREATMENT_ROWS = 500
+BASAL_NOTE = re.compile(r"^\s*[A-Za-z][A-Za-z -]{1,30}?\s+(\d{1,3}(?:\.\d)?)\s*$")
+MAX_DOSE = 100  # units; anything above is a typo or junk, not drawn
+
+
+def treatments_in(since, now_ms):
+    """Recorded doses in the window, as [ms, units, grams, basal].
+
+    Display only: these are the numbers the uploader posted, with no
+    insulin-on-board or other modelling applied. A failure here costs the
+    strip, never the glucose graph.
+
+    Bolus insulin and carbs are the treatment's own `insulin` and `carbs`.
+    Long-acting insulin is different: Juggluco posts it with no `insulin`
+    value and the dose in free text, e.g. notes "Tresiba 24". Only a note
+    that is exactly a name and a number, on a treatment with no insulin, is
+    read as a basal dose (basal = 1); anything else is ignored rather than
+    guessed at. The profile's scheduled basal is not used: on a
+    multiple-daily-injection setup it is a placeholder, not a delivery.
+    """
+    iso = datetime.datetime.fromtimestamp(
+        since / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        rows = get_json(
+            f"/api/v1/treatments.json?find[created_at][$gte]={iso}"
+            f"&count={MAX_TREATMENT_ROWS}")
+    except Exception:
+        return []
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        try:
+            if r.get("date") is not None:
+                ms = int(r["date"])
+            else:
+                ms = int(datetime.datetime.fromisoformat(
+                    str(r["created_at"]).replace("Z", "+00:00")).timestamp() * 1000)
+            units = float(r.get("insulin") or 0)
+            grams = float(r.get("carbs") or 0)
+            basal = 0
+            if not units:
+                m = BASAL_NOTE.match(str(r.get("notes") or ""))
+                if m:
+                    units, basal = float(m.group(1)), 1
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (since <= ms <= now_ms + 60000):
+            continue
+        if 0 <= units <= MAX_DOSE and 0 <= grams < 1000 and (units or grams):
+            out.append([ms, units, grams, basal])
+    out.sort()
+    return out[-MAX_TREATMENT_ROWS:]
 
 
 def emit_history():
@@ -372,11 +460,14 @@ def emit_history():
         if since <= date <= now_ms + 60000 and 0 < sgv < 1000:
             points.append([date, sgv])
     points.sort()
+    points = points[-MAX_HISTORY_ROWS:]
 
     th = thresholds()
+    treatments = treatments_in(since, now_ms) if opts.treatments else []
     emit({"state": "ok",
           "history": {"hours": hours, "fromMs": since, "toMs": now_ms,
                       "points": points,
+                      "treatments": treatments,
                       "thresholds": {k: th[k] for k in FALLBACK}}})
 
 
@@ -392,6 +483,9 @@ def parse_args():
                          "(exposes it, and your readings, to the network)")
     ap.add_argument("--timeout", type=float, default=4,
                     help="HTTP timeout in seconds (default: 4)")
+    ap.add_argument("--deadline", type=float, default=15,
+                    help="total seconds the whole run may take, across all requests "
+                         "(default: 15)")
     ap.add_argument("--stale-mins", type=int, default=5,
                     help="minutes without a reading before the feed counts as stale (default: 5)")
     ap.add_argument("--sensor-days", type=float, default=0,
@@ -403,14 +497,18 @@ def parse_args():
     ap.add_argument("--history-hours", type=float, default=0,
                     help="print only the last N hours of readings for the popup graph "
                          "(0 = normal reading output; default: 0)")
+    ap.add_argument("--treatments", action="store_true",
+                    help="with --history-hours, also include recorded insulin, carbs "
+                         "and the scheduled basal rate")
     args = ap.parse_args()
     args.url = args.url.rstrip("/")
     return args
 
 
 def main():
-    global opts
+    global opts, deadline_at
     opts = parse_args()
+    deadline_at = time.monotonic() + max(1.0, opts.deadline)
 
     if not opts.url:
         fail("No Nightscout URL",
@@ -451,7 +549,7 @@ def main():
         emit_history()
 
     try:
-        data = get_json("/api/v2/properties/bgnow,delta,direction")
+        data = get_json("/api/v2/properties/bgnow,delta,direction,iob")
     except Exception as e:
         fail("Nightscout unreachable",
              f"{type(e).__name__}: {e}",
@@ -517,9 +615,21 @@ def main():
             classes.append("sensor-expiring")
             text += f"   {human_dur(left)}"
 
+    # Nightscout's own insulin-on-board figure, shown as the server computed
+    # it (its profile, its insulin curve). Nothing is calculated here, and a
+    # site without the iob plugin simply has none.
+    iob = None
+    try:
+        units = float(data["iob"]["iob"])
+        if 0 <= units < MAX_DOSE:
+            iob = {"units": units, "display": str(data["iob"].get("display") or f"{units:.2f}")[:12]}
+    except (KeyError, TypeError, ValueError):
+        pass
+
     emit({
         "state": "ok",
         "text": text,
+        "iob": iob,
         "classes": classes,
         # Echoed so the widget's "open Nightscout" action lands on the same
         # site this reading came from, without the URL being configured twice.

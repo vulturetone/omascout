@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // The Nightscout popup, and the owner of the reading itself.
@@ -57,6 +58,12 @@ Panel {
     var count = demoScenarios.length
     demoIndex = (demoIndex + direction + count) % count
     if (demoMode) demoTimer.restart()
+  }
+
+  // Opens the popup and starts demo mode. Closing the popup ends it.
+  function startDemo() {
+    open()
+    setDemoMode(true)
   }
 
   function setDemoMode(on) {
@@ -180,6 +187,9 @@ Panel {
   readonly property bool unconfigured: !!shownPayload && shownPayload.state === "unconfigured"
   readonly property var glucose: ok && shownPayload.glucose ? shownPayload.glucose : null
   readonly property var sensor: ok && shownPayload.sensor ? shownPayload.sensor : null
+  // Insulin on board as Nightscout reports it; absent when its iob plugin is
+  // off. Tied to showTreatments, the setting for dose information.
+  readonly property var iob: ok && showTreatments && shownPayload.iob ? shownPayload.iob : null
   readonly property var classes: shownPayload && shownPayload.classes ? shownPayload.classes : []
 
   readonly property string pillText: shownPayload ? String(shownPayload.text || "") : ""
@@ -198,7 +208,7 @@ Panel {
 
   // ---- Palette. Defaults come from the current Omarchy theme, so the pill
   //      follows theme switches live. Urgent, accent and the foreground are
-  //      the shell's own roles (Color.urgent and friends). Green, orange and
+  //      the shell's own roles (Commons.Color.urgent and friends). Green, orange and
   //      magenta are not shell roles, so they are read from the theme's
   //      colors.toml: the named key when the theme has one, else the Base24
   //      slot. A theme's "green" can be teal or cyan; that is the theme's
@@ -206,7 +216,7 @@ Panel {
   //      from shell.json; empty or missing means "use the theme".
   WatchedFile {
     id: themeColorsFile
-    path: Color.currentThemePath + "/colors.toml"
+    path: Commons.Color.currentThemePath + "/colors.toml"
   }
 
   readonly property var themePalette: {
@@ -225,10 +235,10 @@ Panel {
   }
 
   readonly property color colorInRange: themed("colorInRange", themePalette.green || themePalette.color2 || "#95d58f")
-  readonly property color colorHigh:    themed("colorHigh",    Color.warning)
+  readonly property color colorHigh:    themed("colorHigh",    Commons.Color.warning)
   readonly property color colorLow:     themed("colorLow",     themePalette.orange || themePalette.color9 || "#ffba75")
-  readonly property color colorUrgent:  themed("colorUrgent",  Color.urgent)
-  readonly property color colorStale:   themed("colorStale",   Color.accent)
+  readonly property color colorUrgent:  themed("colorUrgent",  Commons.Color.urgent)
+  readonly property color colorStale:   themed("colorStale",   Commons.Color.accent)
   readonly property color colorError:   themed("colorError",   themePalette.magenta || themePalette.color5 || "#feb6fb")
 
   readonly property color glucoseColor: {
@@ -265,7 +275,7 @@ Panel {
 
   // Guarded so the panel renders before the bar is injected (the bar-widget
   // contract instantiates it bare).
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
+  readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   // ---- Polling. The script is cheap on a cache hit (one properties call);
@@ -344,39 +354,145 @@ Panel {
   //      is open, so the bar never pays for it. `history` is the script's last
   //      good answer; a failed fetch leaves the previous graph on screen.
   readonly property var graphRanges: [1, 3, 6]
+  // The graph grows from the popup's width to a larger chart on click.
+  property bool graphExpanded: false
+  readonly property bool hasBolus: historyTreatments.some(function(d) { return d[1] > 0 && d[3] !== 1 })
+  readonly property bool hasBasal: historyTreatments.some(function(d) { return d[1] > 0 && d[3] === 1 })
+  readonly property bool hasCarbs: historyTreatments.some(function(d) { return d[2] > 0 })
   property int historyHours: {
     var wanted = Number(setting("graphHours", 3))
     return graphRanges.indexOf(wanted) !== -1 ? wanted : 3
   }
   property var history: null
+
+  // Wall clock for ageing the graph, ticked only while the popup is open.
+  property real clockMs: Date.now()
+  readonly property bool historyStale: history !== null
+    && clockMs - history.toMs > Math.max(150000, intervalSec * 2000)
+  readonly property string historyUpdatedText: {
+    if (!history) return ""
+    var loc = Qt.locale(I18n.formatLocale)
+    return "History last updated " + loc.toString(new Date(history.toMs), loc.timeFormat(Locale.ShortFormat))
+  }
+
+  Timer {
+    interval: 30000
+    running: root.opened
+    repeat: true
+    onTriggered: root.clockMs = Date.now()
+  }
   readonly property var historyPoints: history && history.points ? history.points : []
   readonly property var historyThresholds: history ? history.thresholds : null
+  readonly property var historyTreatments: history && history.treatments ? history.treatments : []
+
+  // Recorded insulin and carbs under the graph. On by default; off for anyone
+  // who would rather not have doses on screen.
+  readonly property bool showTreatments: {
+    var v = setting("showTreatments", true)
+    return !(v === false || String(v).toLowerCase() === "false")
+  }
+
+  // The graph's labels are set a step below the shell's caption size so the
+  // axes stay quiet next to the readings; scales with the display text size.
+  readonly property int graphFontSize: Math.max(7, Math.round(Style.font.caption * 0.8))
+
+  // Typeface for the graph's own labels (axes, doses, hover): Liberation Sans,
+  // a proportional face whose plain digits stay legible at small sizes and
+  // which ships with Omarchy. graphFont overrides it, and an empty value
+  // follows the system font like the rest of the popup.
+  readonly property string graphFontFamily: {
+    var f = String(setting("graphFont", "Liberation Sans")).trim()
+    return f !== "" ? f : contentFontFamily
+  }
+
+  function units(value) {
+    return I18n.formatNumber(value, value % 1 === 0 ? 0 : 1)
+  }
+
+  // Everything that decides what the history request returns. When it
+  // changes the old graph belongs to something else, so it is dropped.
+  readonly property string historySource: scriptCommand.join("\u0001") + "|" + historyHours + "|" + showTreatments
+  property string historyRequestSource: ""
+  onHistorySourceChanged: {
+    history = null
+    if (opened) refreshHistory()
+  }
 
   function setHistoryHours(hours) {
-    if (hours === historyHours) return
     historyHours = hours
-    history = null
-    refreshHistory()
   }
 
   function refreshHistory() {
     if (historyProc.running || demoMode || !configuredUrl) return
+    historyRequestSource = historySource
     historyProc.running = true
   }
 
+  // Bounds on what a history answer may make the widget hold or draw. The
+  // script enforces the same limits; these are the second line, since the
+  // JSON is untrusted once it crosses the process boundary.
+  readonly property int maxHistoryPoints: 2000
+  readonly property int maxHistoryTreatments: 500
+  readonly property int maxHistoryBytes: 1048576
+
+  function cleanHistory(h) {
+    var from = Number(h.fromMs), to = Number(h.toMs), hours = Number(h.hours)
+    if (!isFinite(from) || !isFinite(to) || !isFinite(hours) || to <= from) return null
+
+    var th = {}
+    var keys = ["bgLow", "bgTargetBottom", "bgTargetTop", "bgHigh"]
+    for (var k = 0; k < keys.length; k++) {
+      var limit = Number(h.thresholds ? h.thresholds[keys[k]] : NaN)
+      if (!isFinite(limit) || limit <= 0 || limit > 1000) return null
+      th[keys[k]] = limit
+    }
+
+    var points = []
+    var src = Array.isArray(h.points) ? h.points : []
+    for (var i = 0; i < src.length && points.length < maxHistoryPoints; i++) {
+      var p = src[i]
+      if (!Array.isArray(p)) continue
+      var ms = Number(p[0]), v = Number(p[1])
+      if (isFinite(ms) && isFinite(v) && v > 0 && v < 1000 && ms >= from && ms <= to + 60000)
+        points.push([ms, v])
+    }
+
+    var doses = []
+    var tsrc = Array.isArray(h.treatments) ? h.treatments : []
+    for (var j = 0; j < tsrc.length && doses.length < maxHistoryTreatments; j++) {
+      var d = tsrc[j]
+      if (!Array.isArray(d)) continue
+      var dms = Number(d[0]), units = Number(d[1]), grams = Number(d[2])
+      if (isFinite(dms) && isFinite(units) && isFinite(grams) && dms >= from && dms <= to + 60000
+          && units >= 0 && units <= 100 && grams >= 0 && grams < 1000)
+        doses.push([dms, units, grams, d[3] === 1 ? 1 : 0])
+    }
+
+    return { "hours": hours, "fromMs": from, "toMs": to, "points": points,
+             "thresholds": th, "treatments": doses }
+  }
+
   function applyHistory(raw) {
+    var text = String(raw || "").trim()
+    if (text.length > maxHistoryBytes) return
     try {
-      var parsed = JSON.parse(String(raw || "").trim())
-      if (parsed.state === "ok" && parsed.history && parsed.history.hours === root.historyHours)
-        root.history = parsed.history
+      var parsed = JSON.parse(text)
+      if (parsed.state !== "ok" || !parsed.history) return
+      // An answer for another site, token, range or setting than the one now
+      // selected is dropped rather than shown under the new one's label.
+      if (historyRequestSource !== historySource) return
+      var clean = cleanHistory(parsed.history)
+      if (clean && clean.hours === root.historyHours) root.history = clean
     } catch (e) {
-      // Keep the last good graph on a garbled or failed fetch.
+      // Keep the last good graph on a garbled or failed fetch; it ages, and
+      // the graph says so (historyStale).
     }
   }
 
   Process {
     id: historyProc
-    command: root.scriptCommand.concat(["--history-hours", String(root.historyHours)])
+    command: root.scriptCommand.concat(["--history-hours", String(root.historyHours)],
+                                       root.showTreatments ? ["--treatments"] : [])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyHistory(text)
@@ -462,7 +578,10 @@ Panel {
   // bar to be mistaken for the real one.
   onOpenedChanged: {
     if (opened) refreshHistory()
-    else if (demoMode) setDemoMode(false)
+    else {
+      graphExpanded = false
+      if (demoMode) setDemoMode(false)
+    }
   }
 
   // No IpcHandler here: BarWidget.qml owns the `vulturetone.omascout` target, so
@@ -480,7 +599,7 @@ Panel {
     // for center-section widgets (the clock, the weather), and this one lives
     // among the status widgets on the right.
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(340))
+    contentWidth: panel.fittedContentWidth(Style.space(root.graphExpanded ? 560 : 340))
     contentHeight: panel.fittedContentHeight(column.implicitHeight)
 
     PanelKeyCatcher {
@@ -542,6 +661,16 @@ Panel {
               color: root.contentForeground
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.title
+            }
+
+            // Nightscout's own figure, shown as computed by the server.
+            Text {
+              anchors.right: parent.right
+              visible: root.iob !== null
+              text: root.iob ? "IOB " + root.iob.display + " U" : ""
+              color: Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
             }
 
             Text {
@@ -636,21 +765,32 @@ Panel {
                 onClicked: root.setHistoryHours(modelData)
               }
             }
+
+              Button {
+                text: root.graphExpanded ? "Smaller" : "Larger"
+                bordered: true
+                foreground: root.contentForeground
+                fontFamily: root.contentFontFamily
+                onClicked: root.graphExpanded = !root.graphExpanded
+              }
           }
 
           Item {
             width: parent.width
-            height: Style.space(120)
+            // Taller when dose labels need a band above the plot.
+            height: Style.space(root.graphExpanded ? 300 : 150)
+                    + (root.showTreatments && root.historyTreatments.length > 0 ? Style.space(26) : 0)
 
             Canvas {
               id: graph
               anchors.fill: parent
               visible: root.historyPoints.length > 1
 
-              readonly property real padLeft: Style.space(34)
-              readonly property real padRight: Style.space(4)
+              property real hoverX: -1
+              readonly property real padLeft: Style.space(36)
+              readonly property real padRight: Style.space(6)
               readonly property real padTop: Style.space(6)
-              readonly property real padBottom: Style.space(16)
+              readonly property real padBottom: Style.space(20)
 
               Connections {
                 target: root
@@ -662,21 +802,29 @@ Panel {
                 function onColorHighChanged() { graph.requestPaint() }
                 function onColorLowChanged() { graph.requestPaint() }
                 function onColorUrgentChanged() { graph.requestPaint() }
+                function onShowTreatmentsChanged() { graph.requestPaint() }
+                function onGraphExpandedChanged() { graph.requestPaint() }
+                function onHistoryStaleChanged() { graph.requestPaint() }
               }
               onWidthChanged: requestPaint()
               onHeightChanged: requestPaint()
               onVisibleChanged: requestPaint()
+              onHoverXChanged: requestPaint()
 
               onPaint: {
                 var ctx = getContext("2d")
                 ctx.reset()
+                var padTop = graph.padTop
                 var pts = root.historyPoints
                 var th = root.historyThresholds
                 if (pts.length < 2 || !th) return
 
+                var big = root.graphExpanded
                 var from = root.history.fromMs
                 var to = root.history.toMs
                 var fg = root.contentForeground
+                var loc = Qt.locale(I18n.formatLocale)
+                var timeFmt = loc.timeFormat(Locale.ShortFormat)
                 function rgba(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
                 var lo = th.bgTargetBottom, hi = th.bgTargetTop
@@ -688,8 +836,52 @@ Panel {
                 hi = hi + 10
 
                 var w = width - padLeft - padRight
-                var h = height - padTop - padBottom
                 function xOf(ms) { return padLeft + (ms - from) / (to - from) * w }
+
+                // Dose labels first, because how many rows they need decides
+                // where the plot starts. Lane 0 is bolus, 1 basal, 2 carbs; a
+                // label that would touch the previous one in its lane drops to
+                // a second row (at most three) instead of drawing over it.
+                // A canvas font is a CSS string, so a family with spaces in
+                // its name has to be quoted or the whole value is ignored.
+                var canvasFont = root.graphFontSize + "px '" + root.graphFontFamily.replace(/'/g, "") + "'"
+                ctx.font = canvasFont
+                var labelRowH = root.graphFontSize + Style.space(2)
+                var doseLabels = []
+                var laneRight = [[], [], []]
+                var laneRows = [0, 0, 0]
+                if (root.showTreatments) {
+                  var dsrc = root.historyTreatments
+                  for (var u = 0; u < dsrc.length; u++) {
+                    var lx = xOf(dsrc[u][0])
+                    if (lx < padLeft || lx > padLeft + w) continue
+                    var basalDose = dsrc[u][3] === 1
+                    var parts = []
+                    if (dsrc[u][1] > 0)
+                      parts.push({ lane: basalDose ? 1 : 0, text: root.units(dsrc[u][1]),
+                                   color: basalDose ? rgba(fg, 0.85) : Commons.Color.accent })
+                    if (dsrc[u][2] > 0)
+                      parts.push({ lane: 2, text: root.units(dsrc[u][2]) + "g", color: root.colorHigh })
+                    for (var pi = 0; pi < parts.length; pi++) {
+                      var part = parts[pi]
+                      var tw = ctx.measureText(part.text).width
+                      var right = lx > padLeft + w - Style.space(16)
+                      var left = right ? lx - tw : lx - tw / 2
+                      var sub = 0
+                      while (sub < 2 && laneRight[part.lane][sub] !== undefined
+                             && laneRight[part.lane][sub] > left - Style.space(3)) sub++
+                      laneRight[part.lane][sub] = left + tw
+                      laneRows[part.lane] = Math.max(laneRows[part.lane], sub + 1)
+                      doseLabels.push({ x: lx, text: part.text, color: part.color,
+                                        lane: part.lane, sub: sub, right: right })
+                    }
+                  }
+                }
+                var laneStart = [0, laneRows[0], laneRows[0] + laneRows[1]]
+                var labelRows = laneRows[0] + laneRows[1] + laneRows[2]
+                padTop = graph.padTop + (labelRows > 0 ? labelRows * labelRowH + Style.space(3) : 0)
+
+                var h = height - padTop - padBottom
                 function yOf(v) { return padTop + (1 - (v - lo) / (hi - lo)) * h }
 
                 // Target band, the one thing the eye should compare against.
@@ -697,12 +889,60 @@ Panel {
                 ctx.fillStyle = rgba(root.colorInRange, 0.10)
                 ctx.fillRect(padLeft, yTop, w, yBot - yTop)
 
-                ctx.font = Style.font.caption + "px " + root.contentFontFamily
+                ctx.font = canvasFont
+                ctx.lineWidth = 1
+
+                // Time axis on clock times, with a faint line at each label.
+                // The step is the smallest that keeps the labels from touching.
+                var spanMin = (to - from) / 60000
+                var maxLabels = Math.max(2, Math.floor(w / Style.space(big ? 56 : 62)))
+                var steps = [5, 10, 15, 30, 60, 120]
+                var stepMin = 120
+                for (var s = 0; s < steps.length; s++) {
+                  if (spanMin / steps[s] <= maxLabels) { stepMin = steps[s]; break }
+                }
+                var stepMs = stepMin * 60000
+                var tzMs = -new Date(from).getTimezoneOffset() * 60000
+                var baseY = height - Style.space(4)
+                ctx.textBaseline = "alphabetic"
+                ctx.textAlign = "center"
+                for (var t = Math.ceil((from + tzMs) / stepMs) * stepMs - tzMs; t <= to; t += stepMs) {
+                  var tx = xOf(t)
+                  ctx.strokeStyle = rgba(fg, big ? 0.12 : 0.08)
+                  ctx.beginPath()
+                  ctx.moveTo(tx, padTop)
+                  ctx.lineTo(tx, padTop + h)
+                  ctx.stroke()
+                  var tlabel = loc.toString(new Date(t), timeFmt)
+                  var thalf = ctx.measureText(tlabel).width / 2
+                  // Only a label that fits wholly inside the plot is drawn, so
+                  // the last one can never run past the edge or into the next.
+                  if (tx - thalf >= padLeft && tx + thalf <= padLeft + w) {
+                    ctx.fillStyle = rgba(fg, 0.7)
+                    ctx.fillText(tlabel, tx, baseY)
+                  }
+                }
+
+                // Value axis: the target bounds always; the big chart adds
+                // round-number lines between them.
                 ctx.textBaseline = "middle"
                 ctx.textAlign = "right"
+                if (big) {
+                  var vstep = root.demoMmol ? 36 : 50
+                  for (var gv = Math.ceil(lo / vstep) * vstep; gv < hi; gv += vstep) {
+                    var gy = yOf(gv)
+                    if (Math.abs(gy - yTop) < 9 || Math.abs(gy - yBot) < 9) continue
+                    ctx.strokeStyle = rgba(fg, 0.08)
+                    ctx.beginPath()
+                    ctx.moveTo(padLeft, gy)
+                    ctx.lineTo(padLeft + w, gy)
+                    ctx.stroke()
+                    ctx.fillStyle = rgba(fg, 0.5)
+                    ctx.fillText(root.demoValue(gv), padLeft - Style.space(4), gy)
+                  }
+                }
                 ctx.strokeStyle = rgba(fg, 0.25)
                 ctx.fillStyle = rgba(fg, 0.7)
-                ctx.lineWidth = 1
                 ctx.setLineDash([3, 3])
                 var marks = [th.bgTargetTop, th.bgTargetBottom]
                 for (var m = 0; m < marks.length; m++) {
@@ -715,19 +955,39 @@ Panel {
                 }
                 ctx.setLineDash([])
 
-                // Time axis: start, middle, now.
-                ctx.textBaseline = "alphabetic"
-                var baseY = height - Style.space(3)
-                var hrs = root.history.hours
-                ctx.textAlign = "left"
-                ctx.fillText("-" + hrs + "h", padLeft, baseY)
-                ctx.textAlign = "center"
-                ctx.fillText("-" + (hrs / 2) + "h", padLeft + w / 2, baseY)
-                ctx.textAlign = "right"
-                ctx.fillText("now", padLeft + w, baseY)
+                // Recorded doses, as the uploader posted them: a dotted line at
+                // the moment, running the height of the plot, with its number in
+                // the label band above. Bolus, basal and carbs each have a lane
+                // of their own there so they never draw over one another, and
+                // differ by colour and dash. Nothing here is calculated.
+                if (root.showTreatments) {
+                  var doses = root.historyTreatments
+                  ctx.lineWidth = 1.5
+                  for (var q = 0; q < doses.length; q++) {
+                    var dx = xOf(doses[q][0])
+                    if (dx < padLeft || dx > padLeft + w) continue
+                    var isBasal = doses[q][3] === 1
+                    ctx.strokeStyle = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Commons.Color.accent) : root.colorHigh
+                    ctx.setLineDash(isBasal ? [7, 3] : [2, 3])
+                    ctx.beginPath()
+                    ctx.moveTo(dx, padTop)
+                    ctx.lineTo(dx, padTop + h)
+                    ctx.stroke()
+                  }
+                  ctx.setLineDash([])
+                  ctx.lineWidth = 1
+
+                  ctx.textBaseline = "alphabetic"
+                  for (var lb = 0; lb < doseLabels.length; lb++) {
+                    var dl = doseLabels[lb]
+                    ctx.fillStyle = dl.color
+                    ctx.textAlign = dl.right ? "right" : "center"
+                    ctx.fillText(dl.text, dl.x, graph.padTop + (laneStart[dl.lane] + dl.sub) * labelRowH + root.graphFontSize)
+                  }
+                }
 
                 // Readings, coloured by the same classes as the pill.
-                var r = pts.length > 200 ? 1.6 : 2.2
+                var r = big ? 2.4 : (pts.length > 200 ? 1.6 : 2.2)
                 for (var p = 0; p < pts.length; p++) {
                   var v = pts[p][1]
                   var c
@@ -740,7 +1000,49 @@ Panel {
                   ctx.arc(xOf(pts[p][0]), yOf(v), r, 0, Math.PI * 2)
                   ctx.fill()
                 }
+
+                // Hover readout: the reading nearest the pointer, with its time.
+                if (hoverX >= padLeft && hoverX <= padLeft + w) {
+                  var best = 0
+                  for (var n = 1; n < pts.length; n++) {
+                    if (Math.abs(xOf(pts[n][0]) - hoverX) < Math.abs(xOf(pts[best][0]) - hoverX)) best = n
+                  }
+                  var hx = xOf(pts[best][0]), hy = yOf(pts[best][1])
+                  ctx.strokeStyle = rgba(fg, 0.45)
+                  ctx.beginPath()
+                  ctx.moveTo(hx, padTop)
+                  ctx.lineTo(hx, padTop + h)
+                  ctx.stroke()
+                  ctx.strokeStyle = fg
+                  ctx.beginPath()
+                  ctx.arc(hx, hy, r + 2, 0, Math.PI * 2)
+                  ctx.stroke()
+
+                  var label = root.demoValue(pts[best][1]) + "  " + loc.toString(new Date(pts[best][0]), timeFmt)
+                  var bw = ctx.measureText(label).width + Style.space(10)
+                  var bx = Math.min(Math.max(hx - bw / 2, padLeft), padLeft + w - bw)
+                  var by = hy < padTop + h / 2 ? padTop + h - Style.space(20) : padTop + Style.space(2)
+                  ctx.fillStyle = rgba(Commons.Color.background, 0.92)
+                  ctx.fillRect(bx, by, bw, Style.space(18))
+                  ctx.strokeStyle = rgba(fg, 0.3)
+                  ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, Style.space(18) - 1)
+                  ctx.fillStyle = fg
+                  ctx.textAlign = "center"
+                  ctx.textBaseline = "middle"
+                  ctx.fillText(label, bx + bw / 2, by + Style.space(9))
+                }
               }
+            }
+
+            // Click toggles the larger chart; hovering reads off a value.
+            MouseArea {
+              anchors.fill: parent
+              enabled: root.historyPoints.length > 1
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.graphExpanded = !root.graphExpanded
+              onPositionChanged: function(mouse) { graph.hoverX = mouse.x }
+              onExited: graph.hoverX = -1
             }
 
             Text {
@@ -752,6 +1054,47 @@ Panel {
               font.pixelSize: Style.font.bodySmall
               font.italic: true
             }
+          }
+
+          // Legend for the dose lines, only for the kinds actually drawn.
+          Row {
+            visible: root.showTreatments && root.historyTreatments.length > 0
+            spacing: Style.space(12)
+
+            Text {
+              visible: root.hasBolus
+              text: "┊ bolus"
+              color: Commons.Color.accent
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+            Text {
+              visible: root.hasBasal
+              text: "┊ basal"
+              color: root.contentForeground
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+            Text {
+              visible: root.hasCarbs
+              text: "┊ carbs"
+              color: root.colorHigh
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
+
+          // The right edge reads "now" only while the data is fresh. After a
+          // run of failed refreshes the graph is old, and this says how old.
+          Text {
+            visible: root.historyStale
+            width: parent.width
+            text: root.historyUpdatedText
+            color: root.colorStale
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.italic: true
+            wrapMode: Text.WordWrap
           }
         }
 
@@ -856,22 +1199,14 @@ Panel {
           }
         }
 
-        // ---- Demo. Steps through every state on a one-second cycle so the
-        //      whole palette, including any overridden colour, can be checked
-        //      against a live bar without waiting on real glucose to go there.
+        // ---- Demo steppers. Demo mode is started over IPC
+        //      (`omarchy-shell vulturetone.omascout demo`) and ends when the
+        //      popup closes; while it runs these step through every state so
+        //      the whole palette can be checked against a live bar.
         Row {
           width: parent.width
           spacing: Style.spacing.controlGap
-
-          Button {
-            text: root.demoMode ? "Stop demo" : "Demo"
-            bordered: true
-            selected: root.demoMode
-            foreground: root.contentForeground
-            fontFamily: root.contentFontFamily
-            onClicked: root.setDemoMode(!root.demoMode)
-          }
-
+          visible: root.demoMode
           Button {
             visible: root.demoMode
             text: "‹"

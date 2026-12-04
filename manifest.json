@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "vulturetone.omascout",
   "name": "Omascout CGM",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "author": "vulturetone",
   "license": "MIT",
   "description": "Display current blood glucose from a Nightscout site, using the site's thresholds, with an optional derived sensor-expiry warning",
@@ -102,6 +102,20 @@
         "step": 1,
         "defaultValue": 3,
         "description": "Initial range of the history graph in the popup: 1, 3 or 6. Anything else falls back to 3. The popup's buttons switch range for the session."
+      },
+      {
+        "key": "showTreatments",
+        "type": "boolean",
+        "label": "Show insulin and carbs on the graph",
+        "defaultValue": true,
+        "description": "Draws recorded bolus insulin, long-acting insulin and carbs under the graph, as posted to Nightscout. Long-acting doses are read from a note that is just a name and a number, such as \"Tresiba 24\". Display only, nothing is calculated."
+      },
+      {
+        "key": "graphFont",
+        "type": "string",
+        "label": "Graph font",
+        "defaultValue": "Liberation Sans",
+        "description": "Font family for the graph's labels. Empty follows the system font."
       },
       {
         "key": "timeoutSec",

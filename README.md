@@ -46,6 +46,8 @@ second config file.
 | `warnHours` | `24` | Outline the pill once this little wear time remains. |
 | `staleMins` | `5` | Minutes without a reading before the pill greys out. |
 | `graphHours` | `3` | Starting range of the popup's history graph: `1`, `3` or `6`. The popup's buttons change it for the session. |
+| `showTreatments` | `true` | Draw recorded insulin and carbs under the graph. See below. |
+| `graphFont` | `Liberation Sans` | Font family for the graph's labels. Set it to an empty string to follow the system font. |
 | `timeoutSec` | `4` | HTTP timeout. |
 
 
@@ -53,16 +55,27 @@ second config file.
 
 | | |
 |---|---|
-| left click | popup with delta, reading age, a 1/3/6 hour history graph, and sensor life |
+| left click | popup with delta, reading age, a 1/3/6 hour history graph (click it to enlarge), and sensor life |
 | right click | open your Nightscout site |
 | middle click | refresh |
 
-Also on IPC: `omarchy-shell vulturetone.omascout refresh|open|close|show|hide|toggle`.
+Also on IPC: `omarchy-shell vulturetone.omascout refresh|open|close|show|hide|toggle|demo`.
 
-The popup's **Demo** button cycles the bar and panel through every state on a loop: each glucose class, the sensor warnings, and the error
-states. Handy for checking a custom palette without waiting for real glucose
-to go there. Polling pauses while it runs, and closing the popup ends it, so
-a fake reading can't be left sitting on the bar.
+`omarchy-shell vulturetone.omascout demo` opens the popup and cycles the bar and panel through every state on a loop: each glucose class, the sensor warnings, and the error states, with ‹ › buttons to step by hand. Handy for checking a custom palette without waiting for real glucose to go there. Polling pauses while it runs, and closing the popup ends it, so a fake reading can't be left sitting on the bar.
+
+## Insulin and carbs on the graph
+
+The graph's time axis is in clock times, with a faint line at each label. Click the graph (or the **Larger** button) for a bigger chart with more value lines, and hover it to read off the value and time of the nearest reading.
+
+The popup also draws the doses recorded in Nightscout's treatments for the same window, as dotted vertical lines with the number at the top. It is display only: the numbers are exactly what your uploader posted, and nothing is calculated from them (no insulin on board, no suggestions).
+
+- A short-dotted line in the theme's accent colour is bolus insulin, labelled with the units.
+- A long-dashed line is long-acting (basal) insulin. Some uploaders, Juggluco among them, post these with no insulin value and the dose in a note, such as `Tresiba 24`. A note that is exactly a name and a number, on a treatment with no insulin, is read as a basal dose. Any other note is ignored.
+- A dotted line in the high colour, labelled with grams, is carbs.
+
+The hero also shows insulin on board (`IOB 1.07 U`) when your site's `iob` plugin is enabled. That is Nightscout's own figure, computed by the server from your profile and insulin settings; this widget calculates nothing and shows nothing if the server reports none. It is hidden along with the dose lines when `showTreatments` is `false`.
+
+The profile's scheduled basal rate is deliberately not drawn: on injections it is a placeholder rather than something delivered. Set `showTreatments` to `false` to hide all of it, and the extra requests with it.
 
 ## Thresholds and units
 
@@ -123,8 +136,15 @@ sensor's first post-warmup reading, which dates the activation. Uploaders
 that backfill history on connect make this hold for sensors that predate
 the Nightscout install.
 
-That scan is expensive, so it's cached per serial and runs once per sensor
-rather than once per poll. Thresholds are cached for 30 minutes.
+Finding the oldest reading takes two small queries (the oldest reading for the
+serial, asked for twice to prove the server honoured the sort), and the result
+is cached per serial, so it runs once per sensor rather than once per poll. If
+the server does not honour the sort the sensor is left undated, not dated from
+the wrong end. Thresholds are cached for 30 minutes.
+
+Every request is bounded: a response over 1 MiB is refused, history is capped
+at 2000 readings and 500 treatments, and one run may take at most 15 seconds
+in total (`--deadline` when run by hand).
 
 Set `sensorDays` to `0` where the derivation does not apply, such as a site
 whose uploader posts real sensor treatments, or a sensor with no fixed wear
