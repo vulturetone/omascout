@@ -135,8 +135,15 @@ sensor's first post-warmup reading, which dates the activation. Uploaders
 that backfill history on connect make this hold for sensors that predate
 the Nightscout install.
 
-That scan is expensive, so it's cached per serial and runs once per sensor
-rather than once per poll. Thresholds are cached for 30 minutes.
+Finding the oldest reading takes two small queries (the oldest reading for the
+serial, asked for twice to prove the server honoured the sort), and the result
+is cached per serial, so it runs once per sensor rather than once per poll. If
+the server does not honour the sort the sensor is left undated, not dated from
+the wrong end. Thresholds are cached for 30 minutes.
+
+Every request is bounded: a response over 1 MiB is refused, history is capped
+at 2000 readings and 500 treatments, and one run may take at most 15 seconds
+in total (`--deadline` when run by hand).
 
 Set `sensorDays` to `0` where the derivation does not apply, such as a site
 whose uploader posts real sensor treatments, or a sensor with no fixed wear

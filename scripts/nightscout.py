@@ -112,7 +112,13 @@ CACHE_TTL = 1800
 
 CACHE_DIR = os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
 
+# Every response is read through get_json(), which refuses a body larger than
+# this. Sized for the biggest honest answer (a few thousand readings, ~100 B
+# each) with room to spare.
+MAX_RESPONSE_BYTES = 1 << 20
+
 opts = None
+deadline_at = 0.0
 
 
 def emit(payload):
@@ -261,13 +267,19 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SafeRedirectHandler)
 
 
-def get_json(path):
+def get_json(path, max_bytes=MAX_RESPONSE_BYTES):
     """Fetch `path`, carrying the token if the transport is allowed to.
 
     The token goes in the query string because that is the only thing the
     endpoints this widget needs will accept -- see the module docstring. The
     protection against exposing it is transport_protects_token(), not the
     placement.
+
+    Two limits hold for every call, because a count in the query is only a
+    request and the server decides what it sends: the body may not exceed
+    `max_bytes`, and the run as a whole may not outlast --deadline. A read
+    that would cross either raises, and the caller treats it as a failed
+    fetch.
     """
     url = f"{opts.url}{path}"
     tok = token() if transport_protects_token() else None
@@ -275,8 +287,23 @@ def get_json(path):
         # Some paths already carry a query string, so the separator depends.
         url += ("&" if "?" in path else "?") + \
             f"token={urllib.parse.quote(tok, safe='')}"
-    with OPENER.open(urllib.request.Request(url), timeout=opts.timeout) as r:
-        return json.load(r)
+    remaining = deadline_at - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("request deadline exceeded")
+    with OPENER.open(urllib.request.Request(url),
+                     timeout=min(opts.timeout, remaining)) as r:
+        chunks, size = [], 0
+        while True:
+            if time.monotonic() > deadline_at:
+                raise TimeoutError("request deadline exceeded")
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > max_bytes:
+                raise ValueError(f"response larger than {max_bytes} bytes")
+            chunks.append(chunk)
+    return json.loads(b"".join(chunks))
 
 
 def thresholds():
@@ -306,7 +333,7 @@ def thresholds():
 def sensor_start(serial):
     """Activation time (epoch secs) of `serial`, or None if it can't be found.
 
-    Cached by serial: a hit costs nothing, a miss costs one full-history scan.
+    Cached by serial: a hit costs nothing, a miss costs one small query for the oldest reading.
     """
     path = cache_path("sensor")
     try:
@@ -317,11 +344,20 @@ def sensor_start(serial):
         pass
 
     try:
-        rows = get_json(
-            f"/api/v1/entries.json?find[device]={urllib.parse.quote(serial)}"
-            f"&find[date][$gte]=0&count=50000"
-        )
-        first = min(r["date"] for r in rows if r.get("date"))
+        # The oldest reading for this serial, not the whole history: sorted
+        # ascending and limited to one. Nightscout picks the rows by that sort
+        # but returns them newest first, so the order of a reply proves
+        # nothing. Instead the same query is asked for two rows, and the
+        # oldest of those must be the one row asked for first. A server that
+        # ignores the sort returns the newest rows, the two answers disagree,
+        # and the sensor is left undated rather than dated from the wrong end.
+        base = (f"/api/v1/entries.json?find[device]={urllib.parse.quote(serial)}"
+                f"&find[date][$gte]=0&sort[date]=1")
+        one = [int(r["date"]) for r in get_json(base + "&count=1") if r.get("date")]
+        two = [int(r["date"]) for r in get_json(base + "&count=2") if r.get("date")]
+        if not one or not two or min(two) != one[0]:
+            return None
+        first = one[0]
     except (Exception, ValueError):  # network, empty result, malformed rows
         return None
 
@@ -395,7 +431,7 @@ def treatments_in(since, now_ms):
         if 0 <= units <= MAX_DOSE and 0 <= grams < 1000 and (units or grams):
             out.append([ms, units, grams, basal])
     out.sort()
-    return out
+    return out[-MAX_TREATMENT_ROWS:]
 
 
 def emit_history():
@@ -424,6 +460,7 @@ def emit_history():
         if since <= date <= now_ms + 60000 and 0 < sgv < 1000:
             points.append([date, sgv])
     points.sort()
+    points = points[-MAX_HISTORY_ROWS:]
 
     th = thresholds()
     treatments = treatments_in(since, now_ms) if opts.treatments else []
@@ -446,6 +483,9 @@ def parse_args():
                          "(exposes it, and your readings, to the network)")
     ap.add_argument("--timeout", type=float, default=4,
                     help="HTTP timeout in seconds (default: 4)")
+    ap.add_argument("--deadline", type=float, default=15,
+                    help="total seconds the whole run may take, across all requests "
+                         "(default: 15)")
     ap.add_argument("--stale-mins", type=int, default=5,
                     help="minutes without a reading before the feed counts as stale (default: 5)")
     ap.add_argument("--sensor-days", type=float, default=0,
@@ -466,8 +506,9 @@ def parse_args():
 
 
 def main():
-    global opts
+    global opts, deadline_at
     opts = parse_args()
+    deadline_at = time.monotonic() + max(1.0, opts.deadline)
 
     if not opts.url:
         fail("No Nightscout URL",

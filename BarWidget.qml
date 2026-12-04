@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // The glucose pill, and the host for the Nightscout popup.
@@ -20,7 +21,7 @@ BarWidget {
 
   readonly property var panel: panelLoader.item
   readonly property string pillText: panel ? panel.pillText : ""
-  readonly property color pillColor: panel ? panel.glucoseColor : Color.foreground
+  readonly property color pillColor: panel ? panel.glucoseColor : Commons.Color.foreground
   readonly property color pillFill: panel ? panel.pillFill : "transparent"
   readonly property color pillBorder: panel ? panel.pillBorder : "transparent"
   readonly property bool urgent: panel ? panel.urgent : false

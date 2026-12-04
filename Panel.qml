@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // The Nightscout popup, and the owner of the reading itself.
@@ -207,7 +208,7 @@ Panel {
 
   // ---- Palette. Defaults come from the current Omarchy theme, so the pill
   //      follows theme switches live. Urgent, accent and the foreground are
-  //      the shell's own roles (Color.urgent and friends). Green, orange and
+  //      the shell's own roles (Commons.Color.urgent and friends). Green, orange and
   //      magenta are not shell roles, so they are read from the theme's
   //      colors.toml: the named key when the theme has one, else the Base24
   //      slot. A theme's "green" can be teal or cyan; that is the theme's
@@ -215,7 +216,7 @@ Panel {
   //      from shell.json; empty or missing means "use the theme".
   WatchedFile {
     id: themeColorsFile
-    path: Color.currentThemePath + "/colors.toml"
+    path: Commons.Color.currentThemePath + "/colors.toml"
   }
 
   readonly property var themePalette: {
@@ -234,10 +235,10 @@ Panel {
   }
 
   readonly property color colorInRange: themed("colorInRange", themePalette.green || themePalette.color2 || "#95d58f")
-  readonly property color colorHigh:    themed("colorHigh",    Color.warning)
+  readonly property color colorHigh:    themed("colorHigh",    Commons.Color.warning)
   readonly property color colorLow:     themed("colorLow",     themePalette.orange || themePalette.color9 || "#ffba75")
-  readonly property color colorUrgent:  themed("colorUrgent",  Color.urgent)
-  readonly property color colorStale:   themed("colorStale",   Color.accent)
+  readonly property color colorUrgent:  themed("colorUrgent",  Commons.Color.urgent)
+  readonly property color colorStale:   themed("colorStale",   Commons.Color.accent)
   readonly property color colorError:   themed("colorError",   themePalette.magenta || themePalette.color5 || "#feb6fb")
 
   readonly property color glucoseColor: {
@@ -274,7 +275,7 @@ Panel {
 
   // Guarded so the panel renders before the bar is injected (the bar-widget
   // contract instantiates it bare).
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
+  readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   // ---- Polling. The script is cheap on a cache hit (one properties call);
@@ -363,6 +364,23 @@ Panel {
     return graphRanges.indexOf(wanted) !== -1 ? wanted : 3
   }
   property var history: null
+
+  // Wall clock for ageing the graph, ticked only while the popup is open.
+  property real clockMs: Date.now()
+  readonly property bool historyStale: history !== null
+    && clockMs - history.toMs > Math.max(150000, intervalSec * 2000)
+  readonly property string historyUpdatedText: {
+    if (!history) return ""
+    var loc = Qt.locale(I18n.formatLocale)
+    return "History last updated " + loc.toString(new Date(history.toMs), loc.timeFormat(Locale.ShortFormat))
+  }
+
+  Timer {
+    interval: 30000
+    running: root.opened
+    repeat: true
+    onTriggered: root.clockMs = Date.now()
+  }
   readonly property var historyPoints: history && history.points ? history.points : []
   readonly property var historyThresholds: history ? history.thresholds : null
   readonly property var historyTreatments: history && history.treatments ? history.treatments : []
@@ -378,25 +396,83 @@ Panel {
     return I18n.formatNumber(value, value % 1 === 0 ? 0 : 1)
   }
 
-  function setHistoryHours(hours) {
-    if (hours === historyHours) return
-    historyHours = hours
+  // Everything that decides what the history request returns. When it
+  // changes the old graph belongs to something else, so it is dropped.
+  readonly property string historySource: scriptCommand.join("\u0001") + "|" + historyHours + "|" + showTreatments
+  property string historyRequestSource: ""
+  onHistorySourceChanged: {
     history = null
-    refreshHistory()
+    if (opened) refreshHistory()
+  }
+
+  function setHistoryHours(hours) {
+    historyHours = hours
   }
 
   function refreshHistory() {
     if (historyProc.running || demoMode || !configuredUrl) return
+    historyRequestSource = historySource
     historyProc.running = true
   }
 
+  // Bounds on what a history answer may make the widget hold or draw. The
+  // script enforces the same limits; these are the second line, since the
+  // JSON is untrusted once it crosses the process boundary.
+  readonly property int maxHistoryPoints: 2000
+  readonly property int maxHistoryTreatments: 500
+  readonly property int maxHistoryBytes: 1048576
+
+  function cleanHistory(h) {
+    var from = Number(h.fromMs), to = Number(h.toMs), hours = Number(h.hours)
+    if (!isFinite(from) || !isFinite(to) || !isFinite(hours) || to <= from) return null
+
+    var th = {}
+    var keys = ["bgLow", "bgTargetBottom", "bgTargetTop", "bgHigh"]
+    for (var k = 0; k < keys.length; k++) {
+      var limit = Number(h.thresholds ? h.thresholds[keys[k]] : NaN)
+      if (!isFinite(limit) || limit <= 0 || limit > 1000) return null
+      th[keys[k]] = limit
+    }
+
+    var points = []
+    var src = Array.isArray(h.points) ? h.points : []
+    for (var i = 0; i < src.length && points.length < maxHistoryPoints; i++) {
+      var p = src[i]
+      if (!Array.isArray(p)) continue
+      var ms = Number(p[0]), v = Number(p[1])
+      if (isFinite(ms) && isFinite(v) && v > 0 && v < 1000 && ms >= from && ms <= to + 60000)
+        points.push([ms, v])
+    }
+
+    var doses = []
+    var tsrc = Array.isArray(h.treatments) ? h.treatments : []
+    for (var j = 0; j < tsrc.length && doses.length < maxHistoryTreatments; j++) {
+      var d = tsrc[j]
+      if (!Array.isArray(d)) continue
+      var dms = Number(d[0]), units = Number(d[1]), grams = Number(d[2])
+      if (isFinite(dms) && isFinite(units) && isFinite(grams) && dms >= from && dms <= to + 60000
+          && units >= 0 && units <= 100 && grams >= 0 && grams < 1000)
+        doses.push([dms, units, grams, d[3] === 1 ? 1 : 0])
+    }
+
+    return { "hours": hours, "fromMs": from, "toMs": to, "points": points,
+             "thresholds": th, "treatments": doses }
+  }
+
   function applyHistory(raw) {
+    var text = String(raw || "").trim()
+    if (text.length > maxHistoryBytes) return
     try {
-      var parsed = JSON.parse(String(raw || "").trim())
-      if (parsed.state === "ok" && parsed.history && parsed.history.hours === root.historyHours)
-        root.history = parsed.history
+      var parsed = JSON.parse(text)
+      if (parsed.state !== "ok" || !parsed.history) return
+      // An answer for another site, token, range or setting than the one now
+      // selected is dropped rather than shown under the new one's label.
+      if (historyRequestSource !== historySource) return
+      var clean = cleanHistory(parsed.history)
+      if (clean && clean.hours === root.historyHours) root.history = clean
     } catch (e) {
-      // Keep the last good graph on a garbled or failed fetch.
+      // Keep the last good graph on a garbled or failed fetch; it ages, and
+      // the graph says so (historyStale).
     }
   }
 
@@ -713,6 +789,7 @@ Panel {
                 function onColorUrgentChanged() { graph.requestPaint() }
                 function onShowTreatmentsChanged() { graph.requestPaint() }
                 function onGraphExpandedChanged() { graph.requestPaint() }
+                function onHistoryStaleChanged() { graph.requestPaint() }
               }
               onWidthChanged: requestPaint()
               onHeightChanged: requestPaint()
@@ -782,8 +859,8 @@ Panel {
                   }
                 }
                 ctx.textAlign = "right"
-                ctx.fillStyle = rgba(fg, 0.85)
-                ctx.fillText("now", padLeft + w, baseY)
+                ctx.fillStyle = root.historyStale ? root.colorStale : rgba(fg, 0.85)
+                ctx.fillText(root.historyStale ? loc.toString(new Date(to), timeFmt) : "now", padLeft + w, baseY)
 
                 // Value axis: the target bounds always; the big chart adds
                 // round-number lines between them.
@@ -832,7 +909,7 @@ Panel {
                     // through the number: one row per label, plus a gap.
                     var labelRows = (doses[q][1] > 0 ? 1 : 0) + (doses[q][2] > 0 ? 1 : 0)
                     var lineTop = padTop + Style.space(10) * labelRows + Style.space(2)
-                    var lineColor = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Color.accent) : root.colorHigh
+                    var lineColor = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Commons.Color.accent) : root.colorHigh
                     ctx.strokeStyle = lineColor
                     ctx.setLineDash(isBasal ? [7, 3] : [2, 3])
                     ctx.beginPath()
@@ -891,7 +968,7 @@ Panel {
                   var bw = ctx.measureText(label).width + Style.space(10)
                   var bx = Math.min(Math.max(hx - bw / 2, padLeft), padLeft + w - bw)
                   var by = hy < padTop + h / 2 ? padTop + h - Style.space(20) : padTop + Style.space(2)
-                  ctx.fillStyle = rgba(Color.background, 0.92)
+                  ctx.fillStyle = rgba(Commons.Color.background, 0.92)
                   ctx.fillRect(bx, by, bw, Style.space(18))
                   ctx.strokeStyle = rgba(fg, 0.3)
                   ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, Style.space(18) - 1)
@@ -933,7 +1010,7 @@ Panel {
             Text {
               visible: root.hasBolus
               text: "┊ bolus"
-              color: Color.accent
+              color: Commons.Color.accent
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.bodySmall
             }
@@ -951,6 +1028,19 @@ Panel {
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.bodySmall
             }
+          }
+
+          // The right edge reads "now" only while the data is fresh. After a
+          // run of failed refreshes the graph is old, and this says how old.
+          Text {
+            visible: root.historyStale
+            width: parent.width
+            text: root.historyUpdatedText
+            color: root.colorStale
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.italic: true
+            wrapMode: Text.WordWrap
           }
         }
 
