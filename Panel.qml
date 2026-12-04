@@ -837,7 +837,10 @@ Panel {
                 // where the plot starts. Lane 0 is bolus, 1 basal, 2 carbs; a
                 // label that would touch the previous one in its lane drops to
                 // a second row (at most three) instead of drawing over it.
-                ctx.font = Style.font.caption + "px " + root.graphFontFamily
+                // A canvas font is a CSS string, so a family with spaces in
+                // its name has to be quoted or the whole value is ignored.
+                var canvasFont = Style.font.caption + "px '" + root.graphFontFamily.replace(/'/g, "") + "'"
+                ctx.font = canvasFont
                 var labelRowH = Style.font.caption + Style.space(2)
                 var doseLabels = []
                 var laneRight = [[], [], []]
@@ -881,7 +884,7 @@ Panel {
                 ctx.fillStyle = rgba(root.colorInRange, 0.10)
                 ctx.fillRect(padLeft, yTop, w, yBot - yTop)
 
-                ctx.font = Style.font.caption + "px " + root.graphFontFamily
+                ctx.font = canvasFont
                 ctx.lineWidth = 1
 
                 // Time axis on clock times, with a faint line at each label.
