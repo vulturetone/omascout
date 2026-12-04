@@ -392,6 +392,10 @@ Panel {
     return !(v === false || String(v).toLowerCase() === "false")
   }
 
+  // The graph's labels are set a step below the shell's caption size so the
+  // axes stay quiet next to the readings; scales with the display text size.
+  readonly property int graphFontSize: Math.max(7, Math.round(Style.font.caption * 0.8))
+
   // Typeface for the graph's own labels (axes, doses, hover): JetBrainsMono,
   // whose plain digits stay legible at small sizes. graphFont overrides it,
   // and an empty value follows the system font like the rest of the popup.
@@ -839,9 +843,9 @@ Panel {
                 // a second row (at most three) instead of drawing over it.
                 // A canvas font is a CSS string, so a family with spaces in
                 // its name has to be quoted or the whole value is ignored.
-                var canvasFont = Style.font.caption + "px '" + root.graphFontFamily.replace(/'/g, "") + "'"
+                var canvasFont = root.graphFontSize + "px '" + root.graphFontFamily.replace(/'/g, "") + "'"
                 ctx.font = canvasFont
-                var labelRowH = Style.font.caption + Style.space(2)
+                var labelRowH = root.graphFontSize + Style.space(2)
                 var doseLabels = []
                 var laneRight = [[], [], []]
                 var laneRows = [0, 0, 0]
@@ -977,7 +981,7 @@ Panel {
                     var dl = doseLabels[lb]
                     ctx.fillStyle = dl.color
                     ctx.textAlign = dl.right ? "right" : "center"
-                    ctx.fillText(dl.text, dl.x, graph.padTop + (laneStart[dl.lane] + dl.sub) * labelRowH + Style.font.caption)
+                    ctx.fillText(dl.text, dl.x, graph.padTop + (laneStart[dl.lane] + dl.sub) * labelRowH + root.graphFontSize)
                   }
                 }
 
