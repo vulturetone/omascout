@@ -764,7 +764,9 @@ Panel {
 
           Item {
             width: parent.width
+            // Taller when dose labels need a band above the plot.
             height: Style.space(root.graphExpanded ? 300 : 150)
+                    + (root.showTreatments && root.historyTreatments.length > 0 ? Style.space(26) : 0)
 
             Canvas {
               id: graph
@@ -799,6 +801,7 @@ Panel {
               onPaint: {
                 var ctx = getContext("2d")
                 ctx.reset()
+                var padTop = graph.padTop
                 var pts = root.historyPoints
                 var th = root.historyThresholds
                 if (pts.length < 2 || !th) return
@@ -820,8 +823,49 @@ Panel {
                 hi = hi + 10
 
                 var w = width - padLeft - padRight
-                var h = height - padTop - padBottom
                 function xOf(ms) { return padLeft + (ms - from) / (to - from) * w }
+
+                // Dose labels first, because how many rows they need decides
+                // where the plot starts. Lane 0 is bolus, 1 basal, 2 carbs; a
+                // label that would touch the previous one in its lane drops to
+                // a second row (at most three) instead of drawing over it.
+                ctx.font = Style.font.caption + "px " + root.contentFontFamily
+                var labelRowH = Style.font.caption + Style.space(2)
+                var doseLabels = []
+                var laneRight = [[], [], []]
+                var laneRows = [0, 0, 0]
+                if (root.showTreatments) {
+                  var dsrc = root.historyTreatments
+                  for (var u = 0; u < dsrc.length; u++) {
+                    var lx = xOf(dsrc[u][0])
+                    if (lx < padLeft || lx > padLeft + w) continue
+                    var basalDose = dsrc[u][3] === 1
+                    var parts = []
+                    if (dsrc[u][1] > 0)
+                      parts.push({ lane: basalDose ? 1 : 0, text: root.units(dsrc[u][1]),
+                                   color: basalDose ? rgba(fg, 0.85) : Commons.Color.accent })
+                    if (dsrc[u][2] > 0)
+                      parts.push({ lane: 2, text: root.units(dsrc[u][2]) + "g", color: root.colorHigh })
+                    for (var pi = 0; pi < parts.length; pi++) {
+                      var part = parts[pi]
+                      var tw = ctx.measureText(part.text).width
+                      var right = lx > padLeft + w - Style.space(16)
+                      var left = right ? lx - tw : lx - tw / 2
+                      var sub = 0
+                      while (sub < 2 && laneRight[part.lane][sub] !== undefined
+                             && laneRight[part.lane][sub] > left - Style.space(3)) sub++
+                      laneRight[part.lane][sub] = left + tw
+                      laneRows[part.lane] = Math.max(laneRows[part.lane], sub + 1)
+                      doseLabels.push({ x: lx, text: part.text, color: part.color,
+                                        lane: part.lane, sub: sub, right: right })
+                    }
+                  }
+                }
+                var laneStart = [0, laneRows[0], laneRows[0] + laneRows[1]]
+                var labelRows = laneRows[0] + laneRows[1] + laneRows[2]
+                padTop = graph.padTop + (labelRows > 0 ? labelRows * labelRowH + Style.space(3) : 0)
+
+                var h = height - padTop - padBottom
                 function yOf(v) { return padTop + (1 - (v - lo) / (hi - lo)) * h }
 
                 // Target band, the one thing the eye should compare against.
@@ -895,41 +939,34 @@ Panel {
                 ctx.setLineDash([])
 
                 // Recorded doses, as the uploader posted them: a dotted line at
-                // the moment, the number at the top. Bolus, basal and carbs
+                // the moment, running the height of the plot, with its number in
+                // the label band above. Bolus, basal and carbs each have a lane
+                // of their own there so they never draw over one another, and
                 // differ by colour and dash. Nothing here is calculated.
                 if (root.showTreatments) {
                   var doses = root.historyTreatments
                   ctx.lineWidth = 1.5
-                  ctx.textBaseline = "alphabetic"
                   for (var q = 0; q < doses.length; q++) {
                     var dx = xOf(doses[q][0])
                     if (dx < padLeft || dx > padLeft + w) continue
                     var isBasal = doses[q][3] === 1
-                    // The line starts below its label(s) so it never strikes
-                    // through the number: one row per label, plus a gap.
-                    var labelRows = (doses[q][1] > 0 ? 1 : 0) + (doses[q][2] > 0 ? 1 : 0)
-                    var lineTop = padTop + Style.space(10) * labelRows + Style.space(2)
-                    var lineColor = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Commons.Color.accent) : root.colorHigh
-                    ctx.strokeStyle = lineColor
+                    ctx.strokeStyle = doses[q][1] > 0 ? (isBasal ? rgba(fg, 0.85) : Commons.Color.accent) : root.colorHigh
                     ctx.setLineDash(isBasal ? [7, 3] : [2, 3])
                     ctx.beginPath()
-                    ctx.moveTo(dx, lineTop)
+                    ctx.moveTo(dx, padTop)
                     ctx.lineTo(dx, padTop + h)
                     ctx.stroke()
-                    ctx.setLineDash([])
-                    ctx.textAlign = dx > padLeft + w - Style.space(16) ? "right" : "center"
-                    var ly = padTop + Style.space(9)
-                    if (doses[q][1] > 0) {
-                      ctx.fillStyle = lineColor
-                      ctx.fillText(root.units(doses[q][1]), dx, ly)
-                      ly += Style.space(10)
-                    }
-                    if (doses[q][2] > 0) {
-                      ctx.fillStyle = root.colorHigh
-                      ctx.fillText(root.units(doses[q][2]) + "g", dx, ly)
-                    }
                   }
+                  ctx.setLineDash([])
                   ctx.lineWidth = 1
+
+                  ctx.textBaseline = "alphabetic"
+                  for (var lb = 0; lb < doseLabels.length; lb++) {
+                    var dl = doseLabels[lb]
+                    ctx.fillStyle = dl.color
+                    ctx.textAlign = dl.right ? "right" : "center"
+                    ctx.fillText(dl.text, dl.x, graph.padTop + (laneStart[dl.lane] + dl.sub) * labelRowH + Style.font.caption)
+                  }
                 }
 
                 // Readings, coloured by the same classes as the pill.
